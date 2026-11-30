@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-26
+verified: 2026-11-30
 ---
 
 # Backlog di Pocketly
@@ -26,7 +26,7 @@ collegamento, senza ripeterne il testo.
 | PKT-11 | Import dei tag da Excel | fatto | — | Jonny, Johanna |
 | PKT-12 | Progettare l'autenticazione nell'app | fatto | — | Jonny |
 | PKT-13 | Analisi di scalabilità e progettazione dell'eventuale evoluzione | fatto | — | Jonny |
-| PKT-14 | Analisi di sicurezza ed eventuali fix | in corso | media | Johanna |
+| PKT-14 | Analisi di sicurezza ed eventuali fix | fatto | — | Johanna, Jonny |
 | PKT-15 | Analisi per migliorare la struttura attuale dell'app | fatto | — | Jonny |
 | PKT-16 | Impostazioni divise per argomento | fatto | — | Jonny, Johanna |
 | PKT-17 | Categorie, metodi e tag in ordine alfabetico | fatto | — | Johanna |
@@ -48,7 +48,7 @@ collegamento, senza ripeterne il testo.
 | PKT-25.8 | [Fase B2] Crittografia condivisione ECDH P-256, Safety Fingerprint e API membri/inviti | da fare | media | libero |
 | PKT-25.9 | [Fase B2] Storage IndexedDB multi-vault, selettore archivio e UI condivisione famiglia | da fare | media | libero |
 | PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto | — | Jonny |
-| PKT-27 | Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15) | da fare | media | libero |
+| PKT-27 | Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15) | in corso | media | Johanna |
 | PKT-28 | Interazione nativa PWA, long press e animazioni OS-adattive | da fare | media | libero |
 
 Stati possibili: `da fare`, `in corso`, `in attesa di …`, `idea da decidere`, `fatto nel ramo, da unire`, `fatto`, `annullato`.
@@ -238,12 +238,38 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-17 in `develop` con `5e53524` (ramo `docs/scalabilita`, commit `0c3a83e`).
 
 ### PKT-14 — Analisi di sicurezza ed eventuali fix
-- **Stato:** in corso · **Priorità:** media · **Chi:** Johanna
+- **Stato:** fatto · **Priorità:** — · **Chi:** Johanna, Jonny
 - **Perché:** eseguire un'analisi di sicurezza dell'app (frontend, crittografia, sync, notifiche, backend e deploy) e applicare gli eventuali fix necessari.
 - **Fatto quando:** analisi di sicurezza completata e documentata; eventuali fix applicati e verificati (o tracciati in attività dedicate se richiedono interventi ampi).
 - **Storia:**
   - 2026-11-16 aperta.
   - 2026-11-23 presa in carico (Johanna).
+  - 2026-11-23 analisi nel ramo `fix/pkt-14-sicurezza` (Johanna), scritta in
+    [Analisi di Sicurezza](architettura/sicurezza.md). Corretti: intestazioni di sicurezza su nginx e Vercel (CSP e
+    altre), notifiche solo verso https pubblici e senza redirect, indirizzi dei dispositivi tolti dai log, tocco sulla
+    notifica solo verso pagine dell'app, `vue-i18n` aggiornato, impronta della CA nella guida. Restano da decidere la
+    CA locale senza vincoli (punto 1) e il minimo della password di sincronizzazione (punto 4); i dati in chiaro sul
+    dispositivo (punto 3) li copre `PKT-25` fase A.
+  - 2026-11-25 decisioni (Jonny, Johanna): punto 1 con una CA nuova limitata all'IP del container e chiave fuori dal
+    container, da reinstallare sui dispositivi dopo un backup; punto 4 spostato in `PKT-25` fase B1 (sincronizzazione
+    solo con account registrato). `develop` unito nel ramo (`e9bced2`); PKT-14 passa a Jonny, che fa il punto 1 e
+    unisce il ramo in `develop`.
+  - 2026-11-26 punto 1 completato nel ramo `fix/pkt-14-sicurezza` (Jonny): aggiornato `deploy/proxmox/make-cert.sh` con
+    CA ECDSA P-384 e `ca.key` cifrata da passphrase da tenere fuori dal container, `nameConstraints` critico conforme a
+    RFC 5280 / CA/B Forum §7.1.5 (`permitted;IP` sul singolo IP, esclusione altra famiglia IP ed `excluded;DNS:""`),
+    certificato server ECDSA P-256 con seriale casuale (`-rand_serial`) e senza `CN` ambiguo, verifica automatica
+    `openssl verify -x509_strict` prima della sostituzione atomica e guardie per `CA_KEY` esterna e `--new-ca`;
+    aggiornate [guida Proxmox](../deploy/proxmox/README.md), [sicurezza.md](architettura/sicurezza.md),
+    [deploy.md](architettura/deploy.md) e [mappa-codice.md](riferimento/mappa-codice.md). Resta il passaggio operativo
+    sul container Proxmox e sui dispositivi (backup, rigenerazione CA con verifica compatibilità iOS/Android, rimozione
+    `ca.key` dal container) e il successivo riallineamento/merge con `develop`.
+  - 2026-11-30 revisione (Johanna): lo script del ramo si fermava sempre alla firma del certificato del sito, perché
+    `openssl x509` non ha l'opzione `-rand_serial`, e in Git Bash su Windows `-subj "/O=Pocketly"` veniva riscritto come
+    percorso. Corretto nel ramo `fix/pkt-14-make-cert` (dal ramo di Jonny): seriale casuale a 128 bit con `-set_serial`,
+    Subject del certificato in un file di configurazione, variabile `TMPDIR` rinominata `WORKDIR`. Provati in Git Bash
+    nuova CA, rinnovo con `CA_KEY`, stop senza `ca.key`, cambio IP respinto, CA IPv6 e certificati per altri IP o domini
+    respinti da `openssl verify -x509_strict`.
+  - 2026-11-30 in `develop` con `46a019e` (ramo `fix/pkt-14-sicurezza`, commit `dbae8fc`, Jonny). Resta il passaggio operativo sul container Proxmox e sui dispositivi al prossimo deploy (backup, nuova CA con `--new-ca`, rimozione `ca.key`, verifica HTTPS su iOS/Android/PC).
 
 ### PKT-15 — Analisi per migliorare la struttura attuale dell'app
 - **Stato:** fatto · **Chi:** Jonny
@@ -440,7 +466,11 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Fatto quando:** tutti i sotto-task `PKT-25.1`–`PKT-25.9` sono completati, coperti da test client e server, verificati con password manager e sulle 6 combinazioni piattaforma × tema, con `mappa-codice.md` e documentazione aggiornati e `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi.
 - **Storia:**
   - 2026-11-20 aperta da progetto PKT-12 (Jonny), collegata a [architettura/autenticazione.md](architettura/autenticazione.md).
+  - 2026-11-25 la fase B1 copre anche il punto 4 di `PKT-14` (password della sincronizzazione corta): la sincronizzazione
+    si attiva solo con un account registrato, e lì si decidono lunghezza minima e robustezza della password
+    ([sicurezza.md](architettura/sicurezza.md)).
   - 2026-11-25 presa in carico nel ramo `feature/pkt-25-autenticazione` (Jonny) e scomposta in 9 sotto-task operativi (`PKT-25.1`–`PKT-25.9`) allineati con le 3 fasi di [autenticazione.md](architettura/autenticazione.md), i punti 3–4 di `PKT-14` e la Fase 3 di `PKT-18`.
+  - 2026-11-30 presa in carico (Jonny): lavoro sul ramo `feature/pkt-25-autenticazione`.
 
 #### PKT-25.1 — [Fase A] Primitive crittografiche client e cifratura IndexedDB at-rest
 - **Stato:** da fare · **Priorità:** media · **Chi:** libero
@@ -565,12 +595,16 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-23 in `develop` con `1d663dd`; `develop` portato in `main` con `a3a072e` (Johanna).
 
 ### PKT-27 — Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15)
-- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Stato:** in corso · **Priorità:** media · **Chi:** Johanna
 - **Perché:** implementare i miglioramenti strutturali, di deduplicazione, modularità, quality gates e copertura test individuati nell'analisi `PKT-15` (inclusi i filtri dei tag copiati tra Entrate e Spese segnalati in `PKT-06`), documentati in [Analisi e Piano di Miglioramento Strutturale](architettura/struttura-e-manutenibilita.md).
 - **Come partire:** seguire il piano incrementale a 3 fasi e le specifiche tecniche della [Sezione 4 di struttura-e-manutenibilita.md](architettura/struttura-e-manutenibilita.md#4-specifiche-tecniche-operative-guida-operativa-per-pkt-27) (chi prende in carico il lavoro può suddividerlo in PR/sotto-task per Fase 1, Fase 2 e Fase 3: Fase 1 deduplicazione `OneTimeView`/`IncomeView` e servizi/utility condivise + guardia `finance.init()` + `docs-check.mjs`; Fase 2 scomposizione `DashboardView`, `BudgetView`, `notifications.ts`, `finance.ts`, `calculations.ts`, `style.css` e `components/`; Fase 3 modularizzazione `server/main.py` e copertura test su composables, store e servizi scoperti). Coordinato con `PKT-18`, `PKT-22`, `PKT-24` e `PKT-25`.
 - **Fatto quando:** gli interventi prioritari (o i rispettivi sotto-task) sono implementati con zero breaking changes, `mappa-codice.md` e documentazione aggiornati, verifica visiva sulle 6 combinazioni piattaforma × tema per i refactor UI/CSS, e `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi.
 - **Storia:**
   - 2026-11-24 aperta da analisi PKT-15 (Jonny), collegata a [architettura/struttura-e-manutenibilita.md](architettura/struttura-e-manutenibilita.md).
+  - 2026-11-26 presa in carico (Johanna): si parte dalla Fase 1 sul ramo `feature/pkt-27-fase-1`.
+  - 2026-11-26 Fase 1, prima parte sul ramo `feature/pkt-27-fase-1` (Johanna): `4f1c47a` trasporto HTTP, Base64 e clone condivisi, date di `excelImport.ts` da `dates.ts` (§4.2); `c5604ca` `finance.init()` una volta sola con `dispose()`, `cleanup()` e `detectPlatform` in `notifications.ts` (§4.3); `09bafeb` filtro per tag condiviso tra Spese ed Entrate con `useTagFilteredEntries` e `TagFilterPanel` (§4.1, chiude la duplicazione segnalata in `PKT-06`). Test, tipi, build e `docs:check` verdi. Restano per la Fase 1 le estensioni di `docs-check.mjs` e i 3 disallineamenti documentali (§4.6).
+  - 2026-11-26 Fase 1 completata sul ramo `feature/pkt-27-fase-1` (Johanna): `docs-check.mjs` controlla che i file in `source-files:` dei front-matter esistano e che in `src/` non ci siano colori fissi della palette Tailwind (Invariante #8); corretti i 3 disallineamenti del §2.5 (gettoni in `frontend.md`, 40 componenti in `README.md` e `componenti-e-viste.md`, frase rovinata e ripetuta su `DashboardView`). Restano la Fase 2 e la Fase 3.
+  - 2026-11-26 Fase 1 in `develop` con `1ad30e9` (Johanna).
 
 ### PKT-28 — Interazione nativa PWA, long press e animazioni OS-adattive
 - **Stato:** da fare · **Priorità:** media · **Chi:** libero
