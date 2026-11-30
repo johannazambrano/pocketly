@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-26
+verified: 2026-11-30
 ---
 
 # Backlog di Pocketly
@@ -251,6 +251,12 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
     [deploy.md](architettura/deploy.md) e [mappa-codice.md](riferimento/mappa-codice.md). Resta il passaggio operativo
     sul container Proxmox e sui dispositivi (backup, rigenerazione CA con verifica compatibilità iOS/Android, rimozione
     `ca.key` dal container) e il successivo riallineamento/merge con `develop`.
+  - 2026-11-30 revisione (Johanna): lo script del ramo si fermava sempre alla firma del certificato del sito, perché
+    `openssl x509` non ha l'opzione `-rand_serial`, e in Git Bash su Windows `-subj "/O=Pocketly"` veniva riscritto come
+    percorso. Corretto nel ramo `fix/pkt-14-make-cert` (dal ramo di Jonny): seriale casuale a 128 bit con `-set_serial`,
+    Subject del certificato in un file di configurazione, variabile `TMPDIR` rinominata `WORKDIR`. Provati in Git Bash
+    nuova CA, rinnovo con `CA_KEY`, stop senza `ca.key`, cambio IP respinto, CA IPv6 e certificati per altri IP o domini
+    respinti da `openssl verify -x509_strict`.
 
 ### PKT-15 — Analisi per migliorare la struttura attuale dell'app
 - **Stato:** fatto · **Chi:** Jonny

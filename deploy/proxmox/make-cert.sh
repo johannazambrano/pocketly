@@ -123,9 +123,9 @@ CA_CRT="$DIR/ca.crt"
 CA_KEY_PATH="${CA_KEY:-$DIR/ca.key}"
 mkdir -p "$(dirname "$CA_KEY_PATH")"
 
-TMPDIR="$(mktemp -d)"
-trap 'rm -rf "$TMPDIR"' EXIT
-chmod 700 "$TMPDIR"
+WORKDIR="$(mktemp -d)"
+trap 'rm -rf "$WORKDIR"' EXIT
+chmod 700 "$WORKDIR"
 
 NEW_CA_CREATED=0
 
@@ -136,7 +136,7 @@ if [ "$NEW_CA" -eq 1 ] || [ ! -f "$CA_CRT" ]; then
     exit 1
   fi
 
-  cat > "$TMPDIR/ca.cnf" <<EOF
+  cat > "$WORKDIR/ca.cnf" <<EOF
 [req]
 distinguished_name = dn
 x509_extensions = v3_ca
@@ -164,10 +164,10 @@ EOF
   (
     umask 077
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:secp384r1 -sha384 -days 3650 \
-      -config "$TMPDIR/ca.cnf" -keyout "$TMPDIR/ca.key" -out "$TMPDIR/ca.crt"
+      -config "$WORKDIR/ca.cnf" -keyout "$WORKDIR/ca.key" -out "$WORKDIR/ca.crt"
   )
-  SIGNING_CA_CRT="$TMPDIR/ca.crt"
-  SIGNING_CA_KEY="$TMPDIR/ca.key"
+  SIGNING_CA_CRT="$WORKDIR/ca.crt"
+  SIGNING_CA_KEY="$WORKDIR/ca.key"
   NEW_CA_CREATED=1
 else
   if [ ! -f "$CA_KEY_PATH" ]; then
@@ -194,13 +194,24 @@ fi
 # Chiave e richiesta del certificato server (ECDSA P-256, senza passphrase per permettere il riavvio automatico di nginx).
 # Il Subject non usa un CN con IP o hostname: i browser moderni leggono solo SAN (subjectAltName=IP:...) e l'assenza
 # del CN evita che verificatori rigorosi lo confrontino con il blocco excluded;DNS:"".
+# Il Subject sta in un file di configurazione e non in -subj "/O=...": Git Bash su Windows scambierebbe "/O=Pocketly"
+# per un percorso e lo riscriverebbe (es. "C:/Program Files/Git/O=Pocketly").
+cat > "$WORKDIR/server.cnf" <<EOF
+[req]
+distinguished_name = dn
+prompt = no
+
+[dn]
+O = Pocketly
+EOF
+
 (
   umask 077
-  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-    -keyout "$TMPDIR/pocketly.key" -out "$TMPDIR/pocketly.csr" -subj "/O=Pocketly"
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -config "$WORKDIR/server.cnf" \
+    -keyout "$WORKDIR/pocketly.key" -out "$WORKDIR/pocketly.csr"
 )
 
-cat > "$TMPDIR/pocketly.ext" <<EOF
+cat > "$WORKDIR/pocketly.ext" <<EOF
 subjectAltName = IP:$IP
 basicConstraints = critical, CA:FALSE
 keyUsage = critical, digitalSignature
@@ -209,17 +220,22 @@ subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid,issuer
 EOF
 
+# Numero di serie casuale a 128 bit (CA/B Forum chiede almeno 64 bit casuali). `openssl x509` non ha -rand_serial
+# (esiste solo in `openssl ca`): con -set_serial il seriale è casuale con ogni versione di OpenSSL e non dipende da
+# un eventuale ca.srl rimasto dalla vecchia versione dello script.
+SERIAL="0x$(openssl rand -hex 16)"
+
 echo
 echo "Firma del certificato server per $IP (inserisci la passphrase di ca.key se richiesta):"
-openssl x509 -req -in "$TMPDIR/pocketly.csr" \
+openssl x509 -req -in "$WORKDIR/pocketly.csr" \
   -CA "$SIGNING_CA_CRT" -CAkey "$SIGNING_CA_KEY" \
-  -rand_serial -sha256 -days "$CERT_DAYS" \
-  -out "$TMPDIR/pocketly.crt" -extfile "$TMPDIR/pocketly.ext"
+  -set_serial "$SERIAL" -sha256 -days "$CERT_DAYS" \
+  -out "$WORKDIR/pocketly.crt" -extfile "$WORKDIR/pocketly.ext"
 
 # Verifica rigorosa prima di sostituire i file esistenti (intercetta anche eventuali cambi IP su una CA vincolata).
-if ! openssl verify -x509_strict -CAfile "$SIGNING_CA_CRT" -purpose sslserver "$TMPDIR/pocketly.crt" >/dev/null 2>&1; then
+if ! openssl verify -x509_strict -CAfile "$SIGNING_CA_CRT" -purpose sslserver "$WORKDIR/pocketly.crt" >/dev/null 2>&1; then
   echo "Errore: il certificato generato per $IP non supera la verifica rispetto a $SIGNING_CA_CRT." >&2
-  openssl verify -x509_strict -CAfile "$SIGNING_CA_CRT" -purpose sslserver "$TMPDIR/pocketly.crt" >&2 || true
+  openssl verify -x509_strict -CAfile "$SIGNING_CA_CRT" -purpose sslserver "$WORKDIR/pocketly.crt" >&2 || true
   echo "Se l'IP del container è cambiato, la CA vincolata al vecchio IP non può firmarlo: crea una nuova CA con --new-ca." >&2
   exit 1
 fi
@@ -228,20 +244,20 @@ fi
 if [ "$NEW_CA_CREATED" -eq 1 ]; then
   (
     umask 077
-    mv "$TMPDIR/ca.key" "$CA_KEY_PATH"
+    mv "$WORKDIR/ca.key" "$CA_KEY_PATH"
     chmod 600 "$CA_KEY_PATH"
   )
-  mv "$TMPDIR/ca.crt" "$CA_CRT"
+  mv "$WORKDIR/ca.crt" "$CA_CRT"
   chmod 644 "$CA_CRT"
   rm -f "$DIR/ca.srl"
 fi
 
 (
   umask 077
-  mv "$TMPDIR/pocketly.key" "$DIR/pocketly.key"
+  mv "$WORKDIR/pocketly.key" "$DIR/pocketly.key"
   chmod 600 "$DIR/pocketly.key"
 )
-mv "$TMPDIR/pocketly.crt" "$DIR/pocketly.crt"
+mv "$WORKDIR/pocketly.crt" "$DIR/pocketly.crt"
 chmod 644 "$DIR/pocketly.crt"
 
 EXPIRY="$(openssl x509 -in "$DIR/pocketly.crt" -noout -enddate | sed 's/^notAfter=//')"

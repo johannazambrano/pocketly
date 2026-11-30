@@ -12,7 +12,7 @@ source-files:
   - src/stores/sync.ts
   - src/services/exportData.ts
   - src/services/xlsx/zip.ts
-verified: 2026-11-26
+verified: 2026-11-30
 ---
 
 # Analisi di Sicurezza (PKT-14)
@@ -79,8 +79,9 @@ cifrata) in `/etc/nginx/ssl` sul container. Chi fosse entrato nel container avre
 secondo le linee guida RFC 5280 e CA/B Forum (§7.1.5):
 - **Crittografia moderna e chiave CA cifrata:** la CA usa **ECDSA P-384** (SHA-384, `pathlen:0`) con `ca.key` cifrata da
   passphrase (mai `-nodes`); il certificato server usa **ECDSA P-256** (SHA-256, `digitalSignature`, numero seriale
-  casuale `-rand_serial`, validità massima 825 giorni, Subject `/O=Pocketly` senza `CN` ambiguo e identità espressa solo
-  nel SAN `IP:<IP>`). Le chiavi private nascono con `umask 077` (`0600`).
+  casuale a 128 bit con `-set_serial`, validità massima 825 giorni, Subject `O=Pocketly` senza `CN` ambiguo e identità
+  espressa solo nel SAN `IP:<IP>`). Le chiavi private nascono con `umask 077` (`0600`). Il Subject sta in un file di
+  configurazione e non in `-subj "/O=…"`, che Git Bash su Windows riscriverebbe come percorso.
 - **Vincolo stretto `nameConstraints` (`critical`):** la CA permette **solo** l'IP del container
   (`permitted;IP:<IP>/255.255.255.255` per IPv4, o `/ffff:…:ffff` per IPv6), esclude l'altra famiglia IP (`::/::` o
   `0.0.0.0/0.0.0.0`) ed esclude tutti i nomi DNS tramite `dNSName` a lunghezza zero (`excluded;DNS:""`, CA/B Forum
