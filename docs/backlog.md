@@ -258,6 +258,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
     Subject del certificato in un file di configurazione, variabile `TMPDIR` rinominata `WORKDIR`. Provati in Git Bash
     nuova CA, rinnovo con `CA_KEY`, stop senza `ca.key`, cambio IP respinto, CA IPv6 e certificati per altri IP o domini
     respinti da `openssl verify -x509_strict`.
+  - 2026-11-30 in `develop` con `46a019e` (ramo `fix/pkt-14-sicurezza`, commit `dbae8fc`, Jonny). Resta il passaggio operativo sul container Proxmox e sui dispositivi al prossimo deploy (backup, nuova CA con `--new-ca`, rimozione `ca.key`, verifica HTTPS su iOS/Android/PC).
 
 ### PKT-15 — Analisi per migliorare la struttura attuale dell'app
 - **Stato:** fatto · **Chi:** Jonny
