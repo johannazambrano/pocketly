@@ -31,6 +31,7 @@ source-files:
   - src/components/QuickExpenseManager.vue
   - src/components/settings/SettingsIndex.vue
   - src/components/settings/SettingsDataSection.vue
+  - src/components/settings/SettingsSecuritySection.vue
   - src/components/settings/SettingsAppearanceSection.vue
   - src/components/settings/SettingsAboutSection.vue
   - src/components/EntryList.vue
@@ -67,7 +68,7 @@ verified: 2026-12-01
 
 # Riferimento: Componenti e Viste
 
-Questo documento descrive le 9 viste (8 principali e 1 di dettaglio) e l'inventario dei 41 componenti UI di Pocketly (37 in `src/components/` e 4 in `src/components/settings/`).
+Questo documento descrive le 9 viste (8 principali e 1 di dettaglio) e l'inventario dei 42 componenti UI di Pocketly (37 in `src/components/` e 5 in `src/components/settings/`).
 
 ---
 
@@ -132,12 +133,12 @@ Questo documento descrive le 9 viste (8 principali e 1 di dettaglio) e l'inventa
   - Tabella previsionale completa mese per mese con saldo mensile e progressivo cumulato fino a dicembre.
 
 ### `SettingsView.vue` (`/impostazioni` e `/impostazioni/:section`)
-- **Ruolo:** Amministrazione dati, anagrafiche, preferenze e stato dell'app, divisa per argomento (9 sezioni in 4 gruppi definiti in [`settingsSections.ts`](../../src/utils/settingsSections.ts)).
+- **Ruolo:** Amministrazione dati, anagrafiche, sicurezza, preferenze e stato dell'app, divisa per argomento (10 sezioni in 4 gruppi definiti in [`settingsSections.ts`](../../src/utils/settingsSections.ts)).
 - **Struttura adattiva:**
   - Sotto `lg`: `/impostazioni` mostra solo l'indice raggruppato ([`SettingsIndex`](../../src/components/settings/SettingsIndex.vue)) con righe di stato in tempo reale e pallini di avviso (la colonna della sezione non viene montata: `showDetail` guarda la rotta e `matchMedia('(min-width: 1024px)')`); ogni voce apre la pagina figlia `/impostazioni/:section` con ritorno «← Impostazioni» (`goBack`, stesso pattern di `BreakdownDetailView`) e autofocus sul titolo (salvo ancore come `#backup`).
   - Da `lg` in su: layout master-detail a 2 colonne con `SettingsIndex` fisso (`sticky`) a sinistra e la sezione attiva a destra (`dati` predefinita su `/impostazioni` senza redirect).
 - **Sezioni:**
-  - *Dati e sincronizzazione:* **Dati e backup** (`/impostazioni/dati`, [`SettingsDataSection`](../../src/components/settings/SettingsDataSection.vue): backup AES-GCM/JSON con ancora `#backup`, esportazione Excel/CSV, import da Excel), **Sincronizzazione** (`/impostazioni/sincronizzazione`, [`SyncSettings`](../../src/components/SyncSettings.vue)), **Notifiche** (`/impostazioni/notifiche`, [`NotificationSettings`](../../src/components/NotificationSettings.vue)).
+  - *Dati e sincronizzazione:* **Dati e backup** (`/impostazioni/dati`, [`SettingsDataSection`](../../src/components/settings/SettingsDataSection.vue): backup AES-GCM/JSON con ancora `#backup`, esportazione Excel/CSV, import da Excel), **Sincronizzazione** (`/impostazioni/sincronizzazione`, [`SyncSettings`](../../src/components/SyncSettings.vue)), **Notifiche** (`/impostazioni/notifiche`, [`NotificationSettings`](../../src/components/NotificationSettings.vue)), **Sicurezza** (`/impostazioni/sicurezza`, [`SettingsSecuritySection`](../../src/components/settings/SettingsSecuritySection.vue): blocco locale, cifratura at-rest, PIN, biometria WebAuthn PRF e auto-lock).
   - *Organizzazione:* **Categorie** (`/impostazioni/categorie`), **Metodi di pagamento** (`/impostazioni/metodi`), **Tag** (`/impostazioni/tag`) tramite [`TagManager`](../../src/components/TagManager.vue), **Inserimenti rapidi** (`/impostazioni/inserimenti-rapidi`, [`QuickExpenseManager`](../../src/components/QuickExpenseManager.vue)). Su queste 4 sezioni registra anche l'azione `+` contestuale nella barra inferiore tramite `usePageAction`.
   - *Preferenze:* **Aspetto e lingua** (`/impostazioni/aspetto`, [`SettingsAppearanceSection`](../../src/components/settings/SettingsAppearanceSection.vue): piattaforma, tema, lingua e «Riarmonizza i colori»).
   - *App:* **Informazioni** (`/impostazioni/informazioni`, [`SettingsAboutSection`](../../src/components/settings/SettingsAboutSection.vue): versione e build, «Verifica aggiornamenti» via [`useAppUpdate`](../../src/composables/useAppUpdate.ts), «Ricarica dal server» e stato privacy/archiviazione persistente).
@@ -185,12 +186,13 @@ Gli errori stanno sotto il campo sbagliato, non in fondo al modulo: i moduli han
 - **`TagManager.vue`**: Interfaccia di amministrazione di categorie, metodi di pagamento e tag: aggiunta inline in cima (`focusAdd` collegato al `+` contestuale), campo ricerca sempre visibile (senza accenti/maiuscole), filtri rapidi Tutte / In uso / Non usate, ordinamento A–Z o Più usate, barra di salto e raggruppamento alfabetico su elenchi lunghi (`>= 15` voci in ordine A–Z) e griglia a 2 colonne su schermi larghi. Ogni riga mostra colore, nome e numero di utilizzi (`finance.tagUsageCounts`) e apre un `BaseModal` (foglio dal basso su mobile, con `formId`, `dirty` e `SubmitButton`) per modificare nome, colore (tavolozza OKLCH, picker libero o casuale con anteprima `badgeColors`) o avviare la cancellazione con riassegnazione.
 
 ### Impostazioni, Notifiche e Sync
-- **`settings/SettingsIndex.vue`**: Indice raggruppato delle Impostazioni in 4 aree con stile per piattaforma (celle iOS, contenitori M3 Android, barra laterale PC), righe di stato in tempo reale (backup, sync, notifiche, conteggi, lingua/tema, versione/aggiornamenti) e pallini di avviso dedicati. Il pallino è solo visivo: per «Dati e backup» un testo `sr-only` (`nav.alerts.backup`) lo dice ai lettori di schermo; per sincronizzazione e aggiornamento lo dice già la riga di stato.
+- **`settings/SettingsIndex.vue`**: Indice raggruppato delle Impostazioni in 4 aree con stile per piattaforma (celle iOS, contenitori M3 Android, barra laterale PC), righe di stato in tempo reale (backup, sync, notifiche, sicurezza/blocco locale, conteggi, lingua/tema, versione/aggiornamenti) e pallini di avviso dedicati. Il pallino è solo visivo: per «Dati e backup» un testo `sr-only` (`nav.alerts.backup`) lo dice ai lettori di schermo; per sincronizzazione e aggiornamento lo dice già la riga di stato.
 - **`settings/SettingsDataSection.vue`**: Sezione Dati e backup (`/impostazioni/dati`): backup JSON cifrato/in chiaro con ancora `#backup` e focus automatico, esportazione tabellare Excel/CSV e importazione da file Excel `.xlsx` con anteprima.
+- **`settings/SettingsSecuritySection.vue`**: Sezione Sicurezza (`/impostazioni/sicurezza`): attivazione e disattivazione del blocco locale con cifratura at-rest di `'finance-data'` e `{ serverKey, state }` in `'sync-config'`, scelta timeout auto-lock (`Immediato`, `1`, `5`, `15` min, `Solo manuale`), pulsante «Blocca ora», gestione PIN locale (6+ cifre, nota sicurezza e isolamento password manager), gestione biometria WebAuthn PRF con messaggio esplicito su indirizzi IP (es. deploy Proxmox), e cambio passphrase (con gettoni semantici di `src/style.css`).
 - **`settings/SettingsAppearanceSection.vue`**: Sezione Aspetto e lingua (`/impostazioni/aspetto`): stile piattaforma, tema chiaro/scuro, lingua e «Riarmonizza i colori».
 - **`settings/SettingsAboutSection.vue`**: Sezione Informazioni (`/impostazioni/informazioni`): versione e build, controllo aggiornamenti PWA, ricarica forzata dal server e stato privacy/archiviazione persistente.
 - **`SyncSettings.vue`**: Gestione del collegamento al server di sincronizzazione (`/impostazioni/sincronizzazione`), visualizzazione stato ETag, disconnessione pulita con revoca di iscrizione e promemoria dal server (`leaveServer`).
-- **`NotificationSettings.vue`**: Pannello di gestione notifiche browser (`/impostazioni/notifiche`), registrazione Web Push per il dispositivo corrente, avviso orizzonte temporale a 60 giorni, diagnostica limite/errori di invio calendario e invio notifica test. Se la prova fallisce mostra la causa detta dal servizio push (`notifications.lastTestFailure`, messaggi `notifications.testFailure.*`).
+- **`NotificationSettings.vue`**: Pannello di gestione notifiche browser (`/impostazioni/notifiche`), registrazione Web Push per il dispositivo corrente, avviso orizzonte temporale a 60 giorni, diagnostica limite/errori di invio calendario, toggle **modalità discreta** (`notifications.discreet` / `setDiscreet` per nascondere importi e descrizioni in notifiche locali e push) e invio notifica test. Se la prova fallisce mostra la causa detta dal servizio push (`notifications.lastTestFailure`, messaggi `notifications.testFailure.*`).
 - **`NotificationRulesEditor.vue`**: Editor dinamico per definire promemoria multipli con giorni di anticipo e orario target.
 - **`BackupReminder.vue`**: Banner (in `App.vue`, sopra ogni vista tranne l'indice delle Impostazioni e la pagina `/impostazioni/dati`, dove lo stato del backup si vede già) che ricorda di esportare una copia dei dati quando sono passati almeno 7 giorni (`REMINDER_DAYS`) dall'ultimo backup e i dati sono cambiati da allora (hash diverso); "Più tardi" lo rimanda di un giorno. «Vai al backup» non esporta: porta a `/impostazioni/dati#backup` (il router scorre al riquadro, `SettingsDataSection` gli dà il fuoco).
 

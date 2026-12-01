@@ -9,7 +9,7 @@ source-files:
   - src/components/NotificationRulesEditor.vue
   - server/webpush.py
   - server/main.py
-verified: 2026-11-26
+verified: 2026-12-01
 ---
 
 # Sistema di Notifiche e Promemoria per le Spese Ricorrenti
@@ -28,8 +28,9 @@ Pocketly include un sistema di notifiche push e promemoria configurabili per le 
    - Le spese già presenti nel database rimangono con le notifiche **disattivate**, a meno che l'utente non le attivi manualmente o utilizzi l'azione di applicazione massiva nelle Impostazioni.
 3. **Regole predefinite per le nuove spese**:
    - Nelle Impostazioni è possibile definire le regole predefinite globali (default: *1 giorno prima alle 09:00*) ereditate da ogni nuova spesa creata.
-4. **Crittografia Zero-Knowledge end-to-end**:
+4. **Crittografia Zero-Knowledge end-to-end e modalità discreta (`discreet`)**:
    - Il server di sincronizzazione opzionale non legge mai i dettagli delle tue spese. I testi delle notifiche vengono cifrati dal browser tramite **W3C Web Push RFC 8291 (`aes128gcm`)** prima di essere trasmessi al server.
+   - Da **Impostazioni → Notifiche** è inoltre possibile attivare **«Nascondi importi e descrizioni nelle notifiche»** (`discreet` in `NotificationConfig`, aggiornato via `setDiscreet`): in questo modo sia i promemoria locali (`checkLocalReminders`) sia i payload Web Push cifrati inviati allo scadenzario usano il messaggio generico di `formatReminderMessage(..., discreet = true)` («Hai una scadenza in Pocketly.»), evitando la comparsa di importi o descrizioni sulla schermata di blocco del telefono.
 
 ---
 

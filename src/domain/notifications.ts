@@ -212,7 +212,14 @@ export function formatReminderMessage(
   t: (key: string, values?: Record<string, unknown>) => string,
   formattedAmount: string,
   formattedDueDate: string,
+  discreet = false,
 ): { title: string; body: string } {
+  if (discreet) {
+    return {
+      title: t('notifications.pushMessage.discreetTitle'),
+      body: t('notifications.pushMessage.discreetBody'),
+    }
+  }
   const title = t('notifications.pushMessage.title', { name: reminder.expenseName })
   let body = ''
   if (reminder.daysBefore === 0) {

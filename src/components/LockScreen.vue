@@ -35,6 +35,7 @@ watch(
     if (!hasPin) {
       mode.value = 'passphrase'
       pin.value = ''
+      error.value = ''
     }
   },
 )
@@ -74,7 +75,9 @@ async function submitPin() {
     clearSecrets()
   } catch (e) {
     pin.value = ''
-    if (e instanceof CryptoUnavailableError) {
+    if (auth.pinDestroyed || !auth.hasPin) {
+      error.value = ''
+    } else if (e instanceof CryptoUnavailableError) {
       error.value = t('lock.cryptoUnavailable')
     } else if (e instanceof InvalidPinError) {
       error.value = t('lock.invalidPin', { min: MIN_PIN_LENGTH })

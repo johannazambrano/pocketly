@@ -29,6 +29,7 @@ describe('settingsSections', () => {
   it('restituisce i metadati della sezione richiesta e la sezione desktop predefinita è valida', () => {
     expect(isSettingsSection(DEFAULT_DESKTOP_SECTION)).toBe(true)
     expect(getSettingsSection('dati').group).toBe('dataSync')
+    expect(getSettingsSection('sicurezza').group).toBe('dataSync')
     expect(getSettingsSection('categorie').group).toBe('organization')
     expect(getSettingsSection('aspetto').group).toBe('preferences')
     expect(getSettingsSection('informazioni').group).toBe('app')

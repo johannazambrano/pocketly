@@ -50,6 +50,13 @@ function applyDefaults(mode: 'missing' | 'all') {
   const count = finance.applyNotificationsToRecurring(notifications.defaultRules, mode)
   ui.toast(t('notifications.appliedToast', { count }))
 }
+
+async function handleToggleDiscreet(event: Event) {
+  const target = event.target as HTMLInputElement | null
+  if (!target) return
+  await notifications.setDiscreet(target.checked)
+  ui.toast(t('notifications.discreetSaved'))
+}
 </script>
 
 <template>
@@ -157,6 +164,25 @@ function applyDefaults(mode: 'missing' | 'all') {
           {{ t('notifications.applyToAll') }}
         </button>
       </div>
+    </div>
+
+    <!-- Opzione notifiche discrete (senza importi né descrizioni) -->
+    <div class="space-y-2 border-t border-line-soft pt-3">
+      <h4 class="text-xs font-semibold text-ink-2">
+        {{ t('notifications.discreetTitle') }}
+      </h4>
+      <label class="flex cursor-pointer items-start gap-2.5 text-xs">
+        <input
+          type="checkbox"
+          class="mt-0.5 h-4 w-4 shrink-0 rounded border-line-strong text-accent focus:ring-accent"
+          :checked="notifications.discreet"
+          @change="handleToggleDiscreet"
+        />
+        <span class="space-y-0.5">
+          <span class="block font-medium text-ink-2">{{ t('notifications.discreetLabel') }}</span>
+          <span class="block text-ink-4">{{ t('notifications.discreetHint') }}</span>
+        </span>
+      </label>
     </div>
   </div>
 </template>

@@ -5,6 +5,7 @@ import { useFinanceStore } from './finance'
 import { useSyncStore } from './sync'
 import type { NotificationRule } from '@/types/models'
 import * as apiModule from '@/services/notifications/api'
+import * as webpushCryptoModule from '@/services/notifications/webpushCrypto'
 import { bytesToBase64Url } from '@/utils/base64'
 
 const inMemoryIdb = new Map<string, unknown>()
@@ -592,5 +593,104 @@ describe('useNotificationsStore', () => {
     const shown = (inMemoryIdb.get('notifications-shown') as Record<string, number>) || {}
     // Poiché showNotificationSafely è fallito, non deve marcare come mostrato
     expect(Object.keys(shown).length).toBe(0)
+  })
+
+  it('modalità discreta: persiste la scelta, nasconde importi e nomi nei promemoria locali e ri-cifra il calendario push', async () => {
+    const finance = useFinanceStore()
+    await finance.init('it')
+
+    const now = new Date()
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const inFiveDays = new Date(now.getTime() + 5 * 86_400 * 1000)
+    const futureIso = `${inFiveDays.getFullYear()}-${String(inFiveDays.getMonth() + 1).padStart(2, '0')}-${String(inFiveDays.getDate()).padStart(2, '0')}`
+
+    // Spesa maturata oggi per verificare checkLocalReminders()
+    finance.saveRecurring({
+      name: 'Abbonamento Riservato',
+      amount: 1999,
+      frequency: 'monthly',
+      startDate: todayIso,
+      endDate: null,
+      categoryId: finance.data.categories[0]!.id,
+      paymentMethodId: finance.data.paymentMethods[0]!.id,
+      notifications: [{ daysBefore: 0, time: '00:00' }],
+    })
+    // Spesa futura entro 60 giorni per verificare encryptWebPushPayload()
+    finance.saveRecurring({
+      name: 'Visita Medica Privata',
+      amount: 12000,
+      frequency: 'annual',
+      startDate: futureIso,
+      endDate: null,
+      categoryId: finance.data.categories[0]!.id,
+      paymentMethodId: finance.data.paymentMethods[0]!.id,
+      notifications: [{ daysBefore: 1, time: '09:00' }],
+    })
+    await finance.flush()
+
+    const sync = useSyncStore()
+    inMemoryIdb.set('sync-config', {
+      serverKey: 'test-sync-key-which-is-long-enough',
+      key: {} as any,
+      state: { version: 1, base: finance.data, lastSyncedAt: '2026-12-01T00:00:00Z' },
+    })
+    await sync.init()
+
+    const uaKeyPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])
+    const uaPubBytes = new Uint8Array(await crypto.subtle.exportKey('raw', uaKeyPair.publicKey))
+    const p256dh = bytesToBase64Url(uaPubBytes)
+    const auth = bytesToBase64Url(crypto.getRandomValues(new Uint8Array(16)))
+    const putScheduleMock = vi.fn(async () => ({ scheduled: 1 }))
+
+    vi.spyOn(apiModule, 'createPushApi').mockReturnValue({
+      getConfig: vi.fn(async () => ({
+        vapidPublicKey: p256dh,
+        devices: [{ deviceId: 'phone-1', p256dh, auth }],
+      })),
+      putSubscription: vi.fn(),
+      deleteSubscription: vi.fn(),
+      putSchedule: putScheduleMock,
+      sendTest: vi.fn(),
+    })
+    const encryptSpy = vi.spyOn(webpushCryptoModule, 'encryptWebPushPayload')
+
+    const store = useNotificationsStore()
+    await store.init()
+    expect(store.discreet).toBe(false)
+
+    await store.setDiscreet(true)
+    expect(store.discreet).toBe(true)
+    expect(putScheduleMock).toHaveBeenCalledTimes(1)
+    expect(encryptSpy).toHaveBeenCalled()
+    for (const call of encryptSpy.mock.calls) {
+      const payloadText = call[0]
+      expect(payloadText).not.toContain('Visita Medica Privata')
+      expect(payloadText).not.toContain('Abbonamento Riservato')
+      expect(payloadText).not.toContain('120')
+      expect(payloadText).not.toContain('19,99')
+    }
+
+    // Verifica persistenza tra riavvii dello store
+    store.cleanup()
+    setActivePinia(createPinia())
+    const finance2 = useFinanceStore()
+    await finance2.init('it')
+    const store2 = useNotificationsStore()
+    await store2.init()
+    expect(store2.discreet).toBe(true)
+
+    // Verifica notifica locale discreta
+    mockNotification.permission = 'granted'
+    store2.enabled = true
+    store2.permission = 'granted'
+    inMemoryIdb.delete('notifications-shown')
+    showNotificationMock.mockClear()
+    await store2.checkLocalReminders()
+
+    expect(showNotificationMock).toHaveBeenCalled()
+    const [title, opts] = showNotificationMock.mock.calls[0]! as [string, { body: string }]
+    expect(title).toBe('Pocketly')
+    expect(opts.body).not.toContain('Abbonamento Riservato')
+    expect(opts.body).not.toContain('19,99')
   })
 })

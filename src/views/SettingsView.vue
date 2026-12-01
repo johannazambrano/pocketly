@@ -16,6 +16,7 @@ import TagManager from '@/components/TagManager.vue'
 import QuickExpenseManager from '@/components/QuickExpenseManager.vue'
 import SettingsIndex from '@/components/settings/SettingsIndex.vue'
 import SettingsDataSection from '@/components/settings/SettingsDataSection.vue'
+import SettingsSecuritySection from '@/components/settings/SettingsSecuritySection.vue'
 import SettingsAppearanceSection from '@/components/settings/SettingsAppearanceSection.vue'
 import SettingsAboutSection from '@/components/settings/SettingsAboutSection.vue'
 
@@ -150,6 +151,7 @@ function goBack(e: MouseEvent) {
         <SettingsDataSection v-if="displayedSection === 'dati'" />
         <SyncSettings v-else-if="displayedSection === 'sincronizzazione'" />
         <NotificationSettings v-else-if="displayedSection === 'notifiche'" />
+        <SettingsSecuritySection v-else-if="displayedSection === 'sicurezza'" />
         <TagManager
           v-else-if="tagSectionProps"
           ref="tagManagerRef"

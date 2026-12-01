@@ -8,6 +8,7 @@ source-files:
   - src/stores/backup.ts
   - src/stores/sync.ts
   - src/stores/notifications.ts
+  - src/stores/auth.ts
   - src/views/DashboardView.vue
   - src/views/OneTimeView.vue
   - src/views/RecurringView.vue
@@ -25,8 +26,10 @@ source-files:
   - src/components/TagManager.vue
   - src/components/settings/SettingsIndex.vue
   - src/components/settings/SettingsDataSection.vue
+  - src/components/settings/SettingsSecuritySection.vue
   - src/components/settings/SettingsAppearanceSection.vue
   - src/components/settings/SettingsAboutSection.vue
+  - src/components/LockScreen.vue
   - src/utils/settingsSections.ts
   - src/components/SavingsGoalForm.vue
   - src/components/SavingsDepositModal.vue
@@ -50,7 +53,7 @@ source-files:
   - src/services/excelImport.ts
   - src/services/backup.ts
   - deploy/proxmox/update.sh
-verified: 2026-11-23
+verified: 2026-12-01
 ---
 
 # Guida: Piano di Test Utente (UAT)
@@ -258,3 +261,10 @@ Quando il rilascio alza il formato dati allo schema v3 (`CURRENT_SCHEMA_VERSION 
   - configura regole predefinite e applicale alle ricorrenti esistenti;
   - su istanza HTTPS collegata al server, abilita le notifiche su dispositivo e invia una *«Notifica di prova»*;
   - verifica *«Verifica aggiornamenti»* e il flusso di installazione PWA / funzionamento offline.
+- [ ] **Sicurezza, blocco locale, cifratura at-rest e notifiche discrete (`PKT-25` Fase A, `/impostazioni/sicurezza`, `LockScreen`):**
+  - apri `/impostazioni/sicurezza`, attiva il blocco locale con passphrase (e facoltativamente PIN ≥ 6 cifre) e verifica negli strumenti sviluppatore (`Application → IndexedDB → keyval-store`) che `'finance-data'` (e `{ serverKey, state }` dentro `'sync-config'` se collegata la sync) siano salvati in formato cifrato `EncryptedLocalRecord` / `EncryptedSyncConfigRecord` senza importi o descrizioni in chiaro;
+  - verifica **«Blocca ora»**, ricaricamento app da bloccata (`LockScreen` mostrata prima di montare qualsiasi vista o dato) e copertura **Privacy Screen** nello switcher app su iOS/Android al passaggio in background;
+  - verifica i timeout **Auto-lock** (*Immediato*, *1 min*, *Solo manuale*), il blocco dopo 5 tentativi PIN errati (distruzione wrapper PIN e sblocco con passphrase) e la nota esplicita su **WebAuthn PRF** su indirizzo IP Proxmox vs attivazione/sblocco biometrico su `localhost`/dominio Vercel;
+  - prova i password manager (Apple Passwords, Google Password Manager o un gestore esterno) su sblocco/cambio passphrase verificando che il PIN non venga proposto né salvato come password;
+  - attiva in **Impostazioni → Notifiche** *«Nascondi importi e descrizioni nelle notifiche»* (`discreet`) verificando che i promemoria locali e push mostrino il messaggio generico senza importi o descrizioni;
+  - verifica `LockScreen` e `/impostazioni/sicurezza` su tutte le **6 combinazioni piattaforma × tema**, poi disattiva il blocco locale verificando il ripristino in chiaro su IndexedDB.

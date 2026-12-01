@@ -17,6 +17,7 @@ source-files:
   - src/stores/notifications.ts
   - src/stores/auth.ts
   - src/components/LockScreen.vue
+  - src/components/settings/SettingsSecuritySection.vue
   - src/components/SyncSettings.vue
   - src/components/LoadErrorScreen.vue
   - src/views/SettingsView.vue

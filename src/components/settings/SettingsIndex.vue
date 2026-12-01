@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useAppearanceStore } from '@/stores/appearance'
+import { useAuthStore } from '@/stores/auth'
 import { useBackupStore } from '@/stores/backup'
 import { useFinanceStore } from '@/stores/finance'
 import { useNotificationsStore } from '@/stores/notifications'
@@ -17,6 +18,7 @@ defineProps<{
 }>()
 
 const appearance = useAppearanceStore()
+const auth = useAuthStore()
 const backup = useBackupStore()
 const finance = useFinanceStore()
 const notifications = useNotificationsStore()
@@ -81,10 +83,21 @@ const aboutStatus = computed(() =>
     : t('settings.index.versionShort', { version }),
 )
 
+const securityStatus = computed(() => {
+  if (!auth.localLockEnabled) return t('settings.index.securityOff')
+  const extras: string[] = []
+  if (auth.canUnlockWithBiometric) extras.push(t('settings.security.methodBiometricShort'))
+  if (auth.hasPin) extras.push(t('settings.security.methodPinShort'))
+  return extras.length
+    ? t('settings.index.securityOnWith', { methods: extras.join(' · ') })
+    : t('settings.index.securityOn')
+})
+
 const statusBySection = computed<Record<SettingsSectionId, string>>(() => ({
   dati: backupStatus.value,
   sincronizzazione: syncStatus.value,
   notifiche: notificationsStatus.value,
+  sicurezza: securityStatus.value,
   categorie: formatCount(finance.data.categories.length),
   metodi: formatCount(finance.data.paymentMethods.length),
   tag: formatCount(finance.data.tags.length),

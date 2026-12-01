@@ -164,6 +164,39 @@ describe('formatReminderMessage & formatRuleShort & formatRulesSummary', () => {
     })
   })
 
+  it('nasconde nome spesa, importo e data quando discreet è true', () => {
+    const discreetDummyT = (key: string, values?: Record<string, unknown>) => {
+      if (key === 'notifications.pushMessage.discreetTitle') return 'Pocketly'
+      if (key === 'notifications.pushMessage.discreetBody') return 'Hai una scadenza in Pocketly.'
+      return dummyT(key, values)
+    }
+    for (const daysBefore of [0, 1, 7]) {
+      const msg = formatReminderMessage(
+        {
+          id: `1:2026-05-10:${daysBefore}:09:00`,
+          expenseId: '1',
+          expenseName: 'Palestra Segreta',
+          amount: 4599,
+          dueDate: '2026-05-10',
+          daysBefore,
+          time: '09:00',
+          fireAt: 1000,
+        },
+        discreetDummyT,
+        '45,99 €',
+        '10/05/2026',
+        true,
+      )
+      expect(msg).toEqual({
+        title: 'Pocketly',
+        body: 'Hai una scadenza in Pocketly.',
+      })
+      expect(msg.title).not.toContain('Palestra')
+      expect(msg.body).not.toContain('45,99')
+      expect(msg.body).not.toContain('10/05/2026')
+    }
+  })
+
   it('formatta la sintesi delle regole per il badge', () => {
     expect(formatRuleShort({ daysBefore: 0, time: '09:00' }, dummyT)).toBe('giorno stesso (09:00)')
     expect(formatRuleShort({ daysBefore: 1, time: '09:00' }, dummyT)).toBe('1g prima (09:00)')

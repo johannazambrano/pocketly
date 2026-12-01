@@ -29,6 +29,7 @@ source-files:
   - src/components/UpdatePrompt.vue
   - src/components/settings/SettingsIndex.vue
   - src/components/settings/SettingsDataSection.vue
+  - src/components/settings/SettingsSecuritySection.vue
   - src/components/settings/SettingsAppearanceSection.vue
   - src/components/settings/SettingsAboutSection.vue
   - src/views/BreakdownDetailView.vue
@@ -110,7 +111,7 @@ Nello store [`finance.ts`](../../src/stores/finance.ts):
 Il router è configurato in [`src/router/index.ts`](../../src/router/index.ts):
 - Modalità `createWebHistory()`.
 - La vista `/` (`DashboardView`) è importata in modo sincrono per velocizzare il First Contentful Paint.
-- Tutte le altre viste (`/una-tantum`, `/ricorrenti`, `/entrate`, `/budget`, `/prestiti`, `/previsioni`, `/impostazioni` con le 9 sezioni figlie `/impostazioni/:section` definite in [`settingsSections.ts`](../../src/utils/settingsSections.ts), e la vista di dettaglio `/dettaglio/:kind(categoria|metodo)/:id`) utilizzano il caricamento asincrono (dynamic `import()`) per ridurre il bundle iniziale. Le vecchie ancore dirette `/impostazioni#backup` e `/impostazioni#inserimenti-rapidi` vengono reindirizzate alle rispettive sezioni figlie; eventuali sottopercorsi non validi sotto `/impostazioni/*` tornano a `/impostazioni`.
+- Tutte le altre viste (`/una-tantum`, `/ricorrenti`, `/entrate`, `/budget`, `/prestiti`, `/previsioni`, `/impostazioni` con le 10 sezioni figlie `/impostazioni/:section` definite in [`settingsSections.ts`](../../src/utils/settingsSections.ts), e la vista di dettaglio `/dettaglio/:kind(categoria|metodo)/:id`) utilizzano il caricamento asincrono (dynamic `import()`) per ridurre il bundle iniziale. Le vecchie ancore dirette `/impostazioni#backup` e `/impostazioni#inserimenti-rapidi` vengono reindirizzate alle rispettive sezioni figlie; eventuali sottopercorsi non validi sotto `/impostazioni/*` tornano a `/impostazioni`.
 - Eventuali rotte non corrispondenti reindirizzano a `/`.
 - I tab della barra inferiore sono definiti nella costante esportata `TABS`, utilizzata dal componente [`BottomNav.vue`](../../src/components/BottomNav.vue).
 - **Routing gerarchico, `meta.navParent` e `meta.hideYear`:**

@@ -48,6 +48,7 @@ export interface NotificationConfig {
   enabled: boolean
   defaultRules: NotificationRule[]
   lastScheduleHash?: string | null
+  discreet?: boolean
 }
 
 export const useNotificationsStore = defineStore('notifications', () => {
@@ -60,6 +61,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   const deviceId = ref('')
   const defaultRules = ref<NotificationRule[]>([{ ...DEFAULT_NOTIFICATION_RULE }])
   const lastScheduleHash = ref<string | null>(null)
+  const discreet = ref(false)
   const isSyncingSchedule = ref(false)
   const testSending = ref(false)
   const pushSubscribed = ref(false)
@@ -185,6 +187,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         enabled: enabled.value,
         defaultRules: defaultRules.value,
         lastScheduleHash: lastScheduleHash.value,
+        discreet: discreet.value,
       }
       await set(CONFIG_KEY, clonePlain(config))
     } catch (e) {
@@ -328,6 +331,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
           }))
           .sort((a, b) => a.deviceId.localeCompare(b.deviceId)),
         locale,
+        discreet: discreet.value,
       }
       const currentHash = fingerprint(stableStringify(scheduleSummary))
       if (!force && currentHash === lastScheduleHash.value) {
@@ -339,7 +343,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       for (const r of reminders) {
         const formattedAmount = formatCents(r.amount, intlTag)
         const formattedDueDate = formatDate(r.dueDate, intlTag)
-        const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate)
+        const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate, discreet.value)
         const plaintext = JSON.stringify({
           id: r.id,
           title: msg.title,
@@ -416,6 +420,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       () => finance.today,
       () => sync.enabled,
       () => enabled.value,
+      () => discreet.value,
       () => i18n.global.locale.value,
     ],
     () => {
@@ -456,7 +461,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       for (const r of unshown) {
         const formattedAmount = formatCents(r.amount, intlTag)
         const formattedDueDate = formatDate(r.dueDate, intlTag)
-        const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate)
+        const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate, discreet.value)
 
         const shown = await showNotificationSafely(msg.title, {
           body: msg.body,
@@ -609,6 +614,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
     await persistConfig()
   }
 
+  async function setDiscreet(value: boolean): Promise<void> {
+    discreet.value = Boolean(value)
+    await persistConfig()
+    if (sync.enabled) {
+      await syncPushSchedule(true)
+    }
+  }
+
   // Coordinamento sincronizzazione: riallinea lo scadenzario dopo stato 'synced'
   watch(
     () => sync.status,
@@ -657,16 +670,19 @@ export const useNotificationsStore = defineStore('notifications', () => {
         const norm = normalizeNotifications(stored.defaultRules)
         defaultRules.value = norm.length ? norm : [{ ...DEFAULT_NOTIFICATION_RULE }]
         lastScheduleHash.value = stored.lastScheduleHash || null
+        discreet.value = Boolean(stored.discreet)
       } else {
         deviceId.value = newId()
         enabled.value = false
         defaultRules.value = [{ ...DEFAULT_NOTIFICATION_RULE }]
+        discreet.value = false
         await persistConfig()
       }
     } catch {
       deviceId.value = newId()
       enabled.value = false
       defaultRules.value = [{ ...DEFAULT_NOTIFICATION_RULE }]
+      discreet.value = false
     }
 
     if (permission.value === 'denied' && enabled.value) {
@@ -772,5 +788,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     sendTestNotification,
     lastTestFailure,
     setDefaultRules,
+    discreet,
+    setDiscreet,
   }
 })
