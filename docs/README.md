@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-26
+verified: 2026-11-30
 ---
 
 # Indice della Documentazione di Pocketly
@@ -34,6 +34,7 @@ Benvenuto nella documentazione di **Pocketly**. Questo indice è strutturato per
 | Voglio vedere **cosa c'è da fare** o prendere in carico un task | [Backlog del Progetto](backlog.md) |
 | Voglio verificare i **limiti o bug noti** dell'applicazione | [Stato e Difetti Noti](known-issues.md) |
 | Voglio configurare il **deploy su Proxmox LXC con Nginx** | [Deploy Proxmox](architettura/deploy.md) |
+| Voglio sapere cosa protegge l'app e cosa resta da fare sulla **sicurezza** | [Analisi di Sicurezza](architettura/sicurezza.md) |
 
 ---
 
@@ -54,6 +55,7 @@ docs/
 │   ├── scalabilita.md                 <-- Analisi limiti e progetto evolutivo (PKT-13)
 │   ├── autenticazione.md              <-- Progetto e piano autenticazione Zero-Knowledge (PKT-12)
 │   ├── patrimonio.md                  <-- Progetto e piano implementativo Patrimonio (PKT-22)
+│   ├── sicurezza.md                   <-- Analisi di sicurezza e correzioni (PKT-14)
 │   ├── struttura-e-manutenibilita.md  <-- Analisi struttura e piano refactoring (PKT-15)
 │   ├── interazione-nativa-pwa.md      <-- Progetto interazione nativa, long press e animazioni OS (PKT-28)
 │   └── deploy.md                      <-- Proxmox LXC, systemd, Nginx, proxy Vite

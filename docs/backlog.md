@@ -26,7 +26,7 @@ collegamento, senza ripeterne il testo.
 | PKT-11 | Import dei tag da Excel | fatto | — | Jonny, Johanna |
 | PKT-12 | Progettare l'autenticazione nell'app | fatto | — | Jonny |
 | PKT-13 | Analisi di scalabilità e progettazione dell'eventuale evoluzione | fatto | — | Jonny |
-| PKT-14 | Analisi di sicurezza ed eventuali fix | in corso | media | Johanna |
+| PKT-14 | Analisi di sicurezza ed eventuali fix | fatto | — | Johanna, Jonny |
 | PKT-15 | Analisi per migliorare la struttura attuale dell'app | fatto | — | Jonny |
 | PKT-16 | Impostazioni divise per argomento | fatto | — | Jonny, Johanna |
 | PKT-17 | Categorie, metodi e tag in ordine alfabetico | fatto | — | Johanna |
@@ -37,7 +37,7 @@ collegamento, senza ripeterne il testo.
 | PKT-22 | Sezione Patrimonio: monitoraggio e analisi del patrimonio | da fare | media | libero |
 | PKT-23 | Nascondere gli importi con un tocco | idea da decidere | bassa | libero |
 | PKT-24 | Scegliere cosa mostrare nella Dashboard | idea da decidere | bassa | libero |
-| PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | da fare | media | libero |
+| PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | in corso | media | Jonny |
 | PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto | — | Jonny |
 | PKT-27 | Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15) | in corso | media | Johanna |
 | PKT-28 | Interazione nativa PWA, long press e animazioni OS-adattive | da fare | media | libero |
@@ -227,12 +227,38 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-17 in `develop` con `5e53524` (ramo `docs/scalabilita`, commit `0c3a83e`).
 
 ### PKT-14 — Analisi di sicurezza ed eventuali fix
-- **Stato:** in corso · **Priorità:** media · **Chi:** Johanna
+- **Stato:** fatto · **Priorità:** — · **Chi:** Johanna, Jonny
 - **Perché:** eseguire un'analisi di sicurezza dell'app (frontend, crittografia, sync, notifiche, backend e deploy) e applicare gli eventuali fix necessari.
 - **Fatto quando:** analisi di sicurezza completata e documentata; eventuali fix applicati e verificati (o tracciati in attività dedicate se richiedono interventi ampi).
 - **Storia:**
   - 2026-11-16 aperta.
   - 2026-11-23 presa in carico (Johanna).
+  - 2026-11-23 analisi nel ramo `fix/pkt-14-sicurezza` (Johanna), scritta in
+    [Analisi di Sicurezza](architettura/sicurezza.md). Corretti: intestazioni di sicurezza su nginx e Vercel (CSP e
+    altre), notifiche solo verso https pubblici e senza redirect, indirizzi dei dispositivi tolti dai log, tocco sulla
+    notifica solo verso pagine dell'app, `vue-i18n` aggiornato, impronta della CA nella guida. Restano da decidere la
+    CA locale senza vincoli (punto 1) e il minimo della password di sincronizzazione (punto 4); i dati in chiaro sul
+    dispositivo (punto 3) li copre `PKT-25` fase A.
+  - 2026-11-25 decisioni (Jonny, Johanna): punto 1 con una CA nuova limitata all'IP del container e chiave fuori dal
+    container, da reinstallare sui dispositivi dopo un backup; punto 4 spostato in `PKT-25` fase B1 (sincronizzazione
+    solo con account registrato). `develop` unito nel ramo (`e9bced2`); PKT-14 passa a Jonny, che fa il punto 1 e
+    unisce il ramo in `develop`.
+  - 2026-11-26 punto 1 completato nel ramo `fix/pkt-14-sicurezza` (Jonny): aggiornato `deploy/proxmox/make-cert.sh` con
+    CA ECDSA P-384 e `ca.key` cifrata da passphrase da tenere fuori dal container, `nameConstraints` critico conforme a
+    RFC 5280 / CA/B Forum §7.1.5 (`permitted;IP` sul singolo IP, esclusione altra famiglia IP ed `excluded;DNS:""`),
+    certificato server ECDSA P-256 con seriale casuale (`-rand_serial`) e senza `CN` ambiguo, verifica automatica
+    `openssl verify -x509_strict` prima della sostituzione atomica e guardie per `CA_KEY` esterna e `--new-ca`;
+    aggiornate [guida Proxmox](../deploy/proxmox/README.md), [sicurezza.md](architettura/sicurezza.md),
+    [deploy.md](architettura/deploy.md) e [mappa-codice.md](riferimento/mappa-codice.md). Resta il passaggio operativo
+    sul container Proxmox e sui dispositivi (backup, rigenerazione CA con verifica compatibilità iOS/Android, rimozione
+    `ca.key` dal container) e il successivo riallineamento/merge con `develop`.
+  - 2026-11-30 revisione (Johanna): lo script del ramo si fermava sempre alla firma del certificato del sito, perché
+    `openssl x509` non ha l'opzione `-rand_serial`, e in Git Bash su Windows `-subj "/O=Pocketly"` veniva riscritto come
+    percorso. Corretto nel ramo `fix/pkt-14-make-cert` (dal ramo di Jonny): seriale casuale a 128 bit con `-set_serial`,
+    Subject del certificato in un file di configurazione, variabile `TMPDIR` rinominata `WORKDIR`. Provati in Git Bash
+    nuova CA, rinnovo con `CA_KEY`, stop senza `ca.key`, cambio IP respinto, CA IPv6 e certificati per altri IP o domini
+    respinti da `openssl verify -x509_strict`.
+  - 2026-11-30 in `develop` con `46a019e` (ramo `fix/pkt-14-sicurezza`, commit `dbae8fc`, Jonny). Resta il passaggio operativo sul container Proxmox e sui dispositivi al prossimo deploy (backup, nuova CA con `--new-ca`, rimozione `ca.key`, verifica HTTPS su iOS/Android/PC).
 
 ### PKT-15 — Analisi per migliorare la struttura attuale dell'app
 - **Stato:** fatto · **Chi:** Jonny
@@ -420,12 +446,16 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-20 aperta dall'idea di Jonny (Johanna).
 
 ### PKT-25 — Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12)
-- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Stato:** in corso · **Priorità:** media · **Chi:** Jonny
 - **Perché:** implementare l'autenticazione progettata in `PKT-12` (blocco locale opzionale con cifratura IndexedDB at-rest, Master Password unica Zero-Knowledge con compatibilità password manager, account su invito/admin con sessioni revocabili su SQLite WAL e archivi condivisi coppia/famiglia). Tutte le specifiche crittografiche, le API, lo schema SQLite e i contratti HTML per password manager sono documentati in [Progetto e Piano Implementativo: Autenticazione](architettura/autenticazione.md).
 - **Come partire:** seguire il piano operativo in 3 fasi indipendenti della [Sezione 7 di autenticazione.md](architettura/autenticazione.md#7-piano-implementativo-a-3-fasi-guida-operativa-per-pkt-25) (chi prende in carico il lavoro può dividerle in sotto-task): **Fase A** blocco locale + cifratura IndexedDB at-rest (`'finance-data'` e `SyncState.base`, solo frontend, offline-first); **Fase B1** account Zero-Knowledge, sessioni `HttpOnly` revocabili e backend SQLite WAL (coordinata con `PKT-18` Fase 3); **Fase B2** archivi condivisi coppia/famiglia via ECDH P-256.
 - **Fatto quando:** le fasi implementate (o i rispettivi sotto-task aperti) sono coperte da test client e server, verificate con password manager e sulle 6 combinazioni piattaforma × tema, con `mappa-codice.md` e documentazione aggiornati e `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi.
 - **Storia:**
   - 2026-11-20 aperta da progetto PKT-12 (Jonny), collegata a [architettura/autenticazione.md](architettura/autenticazione.md).
+  - 2026-11-25 la fase B1 copre anche il punto 4 di `PKT-14` (password della sincronizzazione corta): la sincronizzazione
+    si attiva solo con un account registrato, e lì si decidono lunghezza minima e robustezza della password
+    ([sicurezza.md](architettura/sicurezza.md)).
+  - 2026-11-30 presa in carico (Jonny): lavoro sul ramo `feature/pkt-25-autenticazione`.
 
 ### PKT-26 — Blocco scroll e viewport delle modali su iPhone
 - **Stato:** fatto · **Priorità:** — · **Chi:** Jonny
