@@ -30,7 +30,7 @@ source-files:
   - server/main.py
   - server/webpush.py
   - scripts/docs-check.mjs
-verified: 2026-11-30
+verified: 2026-12-01
 ---
 
 # Analisi e Piano di Miglioramento Strutturale (PKT-15)
@@ -222,7 +222,7 @@ Questa sezione raccoglie le specifiche concrete per eseguire **PKT-27** (in una 
   - Introdurre `let initialized = false`, `stopSaveWatch: WatchStopHandle | null` e `onVisibilityChange` registrati una sola volta in `init()`, più un metodo `dispose()` (o reset in `resetForLock()` per `PKT-25`) che pulisca timer, watcher e listener in modo deterministico.
 - **`src/stores/notifications.ts` (Fase 1 & Fase 2):**
   - Fase 1: sostituire `isIos` basato su regex + `(window as any).MSStream` con `detectPlatform({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }) === 'ios'` da `src/utils/platform.ts`, e tipizzare `NavigatorStandalone` locale eliminando entrambi gli `as any` e i commenti `eslint-disable`. Aggiungere `cleanup()` per `setInterval` / `visibilitychange`.
-  - Fase 2: estrarre in `src/services/notifications/browser.ts` le primitive browser (`getServiceWorkerRegistration`, `showNotificationSafely`, `isPushSupported`, `isStandaloneApp`) e in `src/services/notifications/scheduler.ts` la costruzione/cifratura del calendario Web Push e il rilevamento dei cambiamenti via hash, lasciando allo store pinia solo stato reattivo, azioni utente e coordinamento.
+  - Fase 2: estrarre in `src/services/notifications/browser.ts` le primitive browser (`getServiceWorkerRegistration`, `showNotificationSafely`, `isPushSupported`, `isStandaloneApp`) e in `src/services/notifications/scheduler.ts` la costruzione/cifratura del calendario Web Push e il rilevamento dei cambiamenti via hash, lasciando allo store pinia solo stato reattivo, azioni utente e coordinamento. **Fatto il 2026-12-01** (ramo `feature/pkt-27-fase-2`, due passi): `browser.ts` con in più `unsubscribePush` (prima copiato in `disable` e `leaveServer`), `sameKey` e `notificationOptions`; `scheduler.ts` con `reminderMessage` (prima copiato tra calendario push e promemoria locali), `pushPayload`, `scheduleHash` e `buildEncryptedSchedule`. Lo store scende da 776 a 614 righe ed espone gli stessi nomi; l'impronta del calendario resta identica, quindi `lastScheduleHash` salvato sui dispositivi resta valido.
 
 ### 4.4 Scomposizione `DashboardView.vue`, `BudgetView.vue` e `src/components/` (Fase 2)
 - **`DashboardView.vue`:**

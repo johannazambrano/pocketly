@@ -1,7 +1,7 @@
 import { get, set } from 'idb-keyval'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import { LOCALES, i18n } from '@/i18n'
+import { i18n } from '@/i18n'
 import { useFinanceStore } from '@/stores/finance'
 import { useSyncStore } from '@/stores/sync'
 import type { NotificationRule } from '@/types/models'
@@ -9,18 +9,13 @@ import {
   DEFAULT_NOTIFICATION_RULE,
   calculateDueLocalReminders,
   calculateUpcomingReminders,
-  formatReminderMessage,
   normalizeNotifications,
   pushServiceName,
   pushTestCause,
   type PushTestCause,
 } from '@/domain/notifications'
+import { createPushApi } from '@/services/notifications/api'
 import {
-  createPushApi,
-  type EncryptedScheduledPushItem,
-} from '@/services/notifications/api'
-import {
-  REMINDERS_URL,
   getServiceWorkerRegistration,
   hasPushManager,
   isIosDevice,
@@ -32,12 +27,10 @@ import {
   showNotificationSafely,
   unsubscribePush,
 } from '@/services/notifications/browser'
+import { buildEncryptedSchedule, pushPayload, reminderMessage, scheduleHash } from '@/services/notifications/scheduler'
 import { encryptWebPushPayload } from '@/services/notifications/webpushCrypto'
 import { base64UrlToBytes, bytesToBase64Url } from '@/utils/base64'
 import { clonePlain } from '@/utils/clone'
-import { formatCents } from '@/utils/money'
-import { formatDate } from '@/utils/dates'
-import { fingerprint, stableStringify } from '@/utils/hash'
 import { newId } from '@/utils/id'
 
 const CONFIG_KEY = 'notification-config'
@@ -48,8 +41,6 @@ const SHOWN_KEY = 'notifications-shown'
  * lo mostra l'app da sola: così un 403 di Apple, un server spento o un firewall non fanno perdere il promemoria.
  */
 const PUSH_GRACE_SECONDS = 10 * 60
-/** Il server accetta al massimo questo numero di voci per volta (MAX_PUSH_SCHEDULE in server/main.py). */
-const MAX_SCHEDULE_ITEMS = 5000
 const SYNC_DEBOUNCE_MS = 2000
 
 export interface NotificationConfig {
@@ -245,56 +236,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
       const reminders = calculateUpcomingReminders(finance.data.recurringExpenses, new Date(), 60)
       const locale = i18n.global.locale.value
-      const intlTag = LOCALES.find((l) => l.code === locale)?.intl ?? locale
-
-      const scheduleSummary = {
-        reminders: reminders.map((r) => ({ id: r.id, fireAt: r.fireAt, amount: r.amount, name: r.expenseName })),
-        devices: serverConfig.devices
-          .map((d) => ({
-            deviceId: d.deviceId,
-            p256dh: d.p256dh,
-            auth: d.auth,
-          }))
-          .sort((a, b) => a.deviceId.localeCompare(b.deviceId)),
-        locale,
-      }
-      const currentHash = fingerprint(stableStringify(scheduleSummary))
+      const currentHash = scheduleHash(reminders, serverConfig.devices, locale)
       if (!force && currentHash === lastScheduleHash.value) {
         return
       }
 
-      const t = i18n.global.t
-      const encryptedItems: EncryptedScheduledPushItem[] = []
-      for (const r of reminders) {
-        const formattedAmount = formatCents(r.amount, intlTag)
-        const formattedDueDate = formatDate(r.dueDate, intlTag)
-        const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate)
-        const plaintext = JSON.stringify({
-          id: r.id,
-          title: msg.title,
-          body: msg.body,
-          tag: r.id,
-          url: REMINDERS_URL,
-        })
-
-        for (const device of serverConfig.devices) {
-          try {
-            const payload = await encryptWebPushPayload(plaintext, device.p256dh, device.auth)
-            encryptedItems.push({
-              id: r.id,
-              deviceId: device.deviceId,
-              fireAt: r.fireAt,
-              payload,
-            })
-          } catch (e) {
-            console.warn(`Errore cifratura Web Push per dispositivo ${device.deviceId}`, e)
-          }
-        }
-      }
-
-      const itemsToSend = encryptedItems.slice(0, MAX_SCHEDULE_ITEMS)
-      await api.putSchedule(itemsToSend)
-      scheduleProblem.value = encryptedItems.length > MAX_SCHEDULE_ITEMS ? 'tooMany' : null
+      const { items, tooMany } = await buildEncryptedSchedule(reminders, serverConfig.devices, locale, i18n.global.t)
+      await api.putSchedule(items)
+      scheduleProblem.value = tooMany ? 'tooMany' : null
       lastScheduleHash.value = currentHash
       await persistConfig()
     } catch (e) {
@@ -379,13 +328,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       if (!unshown.length) return
 
       const locale = i18n.global.locale.value
-      const intlTag = LOCALES.find((l) => l.code === locale)?.intl ?? locale
-      const t = i18n.global.t
-
       for (const r of unshown) {
-        const formattedAmount = formatCents(r.amount, intlTag)
-        const formattedDueDate = formatDate(r.dueDate, intlTag)
-        const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate)
+        const msg = reminderMessage(r, locale, i18n.global.t)
 
         const shown = await showNotificationSafely(msg.title, notificationOptions(msg.body, r.id))
         if (shown) {
@@ -475,13 +419,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
           const cfg = await api.getConfig()
           const myDev = cfg.devices.find((d) => d.deviceId === deviceId.value)
           if (myDev) {
-            const payloadJson = JSON.stringify({
-              id: `test-${Date.now()}`,
-              title,
-              body,
-              tag: 'pocketly-test',
-              url: REMINDERS_URL,
-            })
+            const payloadJson = pushPayload(`test-${Date.now()}`, title, body, 'pocketly-test')
             const encrypted = await encryptWebPushPayload(payloadJson, myDev.p256dh, myDev.auth)
             const res = await api.sendTest(deviceId.value, encrypted)
             if (res.status >= 200 && res.status < 300) {
