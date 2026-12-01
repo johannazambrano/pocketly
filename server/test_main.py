@@ -51,7 +51,7 @@ class ServerTest(unittest.TestCase):
     def test_health_senza_chiave(self):
         status, body, _ = self.request('GET', '/api/health', key=None)
         self.assertEqual(status, 200)
-        self.assertEqual(body, {'service': 'pocketly-sync', 'api': 1})
+        self.assertEqual(body, {'service': 'pocketly-sync', 'api': 2, 'authMode': 'legacy'})
 
     def test_chiave_obbligatoria(self):
         self.assertEqual(self.request('GET', '/api/sync', key=None)[0], 401)

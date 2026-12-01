@@ -193,10 +193,13 @@ Questa mappa censisce l'intero repository Pocketly (`src/`, `server/`, `scripts/
 
 | File | Responsabilità | Test | Documentazione |
 |---|---|---|---|
-| [`server/main.py`](../../server/main.py) | Server HTTP REST in Python: gestione sync multi-vault (`Store`), rate limit (`Failures`), worker push dispatch (`PushStore`) | [`server/test_main.py`](../../server/test_main.py) | [backend.md](../architettura/backend.md) |
+| [`server/main.py`](../../server/main.py) | Server HTTP REST v2 in Python: routing account/auth/vault, compatibilità dual-mode `legacy`/`accounts`, rate limit (`Failures`, `DualRateLimiter`), worker push dispatch (`PushStore`) | [`server/test_main.py`](../../server/test_main.py) | [backend.md](../architettura/backend.md) |
 | [`server/db.py`](../../server/db.py) | Persistenza SQLite WAL multi-tenant (`Database`, schema completo `pocketly.db`, transazioni `BEGIN IMMEDIATE`, migrazione zero-data-loss da JSON legacy) | [`server/test_db.py`](../../server/test_db.py) | [backend.md](../architettura/backend.md) |
+| [`server/auth.py`](../../server/auth.py) | Motore auth Zero-Knowledge (`AuthService`: `scrypt`, salt sintetico anti-enumerazione, access token HMAC + cache revoche, cookie `HttpOnly` refresh rotation con rilevamento reuse, CSRF `Origin` vs `Host`, `DualRateLimiter`) | [`server/test_auth.py`](../../server/test_auth.py) | [autenticazione.md](../architettura/autenticazione.md) |
+| [`server/cli.py`](../../server/cli.py) | CLI di amministrazione self-hosted Zero-Dependency (`run_cli`: `--create-invite [--admin]`, `--list-invites`, `--revoke-invite`, `--create-reset`) | [`server/test_auth.py`](../../server/test_auth.py) | [backend.md](../architettura/backend.md) |
 | [`server/webpush.py`](../../server/webpush.py) | Implementazione Web Push RFC 8291/8292: curve P-256, firma ECDSA VAPID, validazione aes128gcm | [`server/test_main.py`](../../server/test_main.py) | [backend.md](../architettura/backend.md) |
 | [`server/test_db.py`](../../server/test_db.py) | Test unitari su schema WAL, vincoli FK/cascade, isolamento multi-vault, concorrenza e migrazione JSON legacy | — | [backend.md](../architettura/backend.md) |
+| [`server/test_auth.py`](../../server/test_auth.py) | Test completi auth v2: dual-mode `410 Gone`, anti-enumerazione, refresh rotation/reuse, CSRF senza `Referer`, revoca immediata + push, isolamento multi-vault, rate limit doppio asse, log sanitizzati e CLI | — | [autenticazione.md](../architettura/autenticazione.md) |
 
 ---
 

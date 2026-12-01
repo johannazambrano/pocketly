@@ -23,6 +23,8 @@ source-files:
   - src/views/SettingsView.vue
   - server/main.py
   - server/db.py
+  - server/auth.py
+  - server/cli.py
   - server/webpush.py
   - src/utils/base64.ts
   - src/services/http.ts

@@ -42,7 +42,7 @@ collegamento, senza ripeterne il testo.
 | PKT-25.2 | [Fase A] Store blocco locale, auto-lock, `LockScreen` e privacy screen | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.3 | [Fase A] Impostazioni Sicurezza (`/impostazioni/sicurezza`) e notifiche discrete | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.4 | [Fase B1] Storage server SQLite WAL multi-tenant e migrazione JSON legacy | fatto nel ramo, da unire | media | Jonny |
-| PKT-25.5 | [Fase B1] Motore auth server, sessioni `HttpOnly` revocabili, API v2 e CLI admin | da fare | media | libero |
+| PKT-25.5 | [Fase B1] Motore auth server, sessioni `HttpOnly` revocabili, API v2 e CLI admin | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.6 | [Fase B1] Envelope Encryption client (`vaultDEK`, Recovery Key), policy password e client API | da fare | media | libero |
 | PKT-25.7 | [Fase B1] UI Account, registrazione 2-step, gestione dispositivi/admin e deploy Proxmox | da fare | media | libero |
 | PKT-25.8 | [Fase B2] Crittografia condivisione ECDH P-256, Safety Fingerprint e API membri/inviti | da fare | media | libero |
@@ -529,7 +529,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-12-01 completata nel ramo `feature/pkt-25-autenticazione` (Jonny): creato [`server/db.py`](../server/db.py) con schema SQLite WAL completo (`pocketly.db`, 14 tabelle tra utenti/inviti/sessioni/vault/sync/push, indici su `fire_at` e sessioni, vincoli FK/`CASCADE`, transazioni `BEGIN IMMEDIATE`, migrazione atomica zero-data-loss e idempotente da `current.json`/`history`/`push.json` in `.migrated` e `history-legacy/`), adattati `Store` e `PushStore` in [`server/main.py`](../server/main.py) con isolamento multi-vault per `vault_id` preservando `webpush.py` e la resilienza su `PushDataError`, aggiornati `package.json` (`unittest discover -s server`), `server/test_main.py`, nuovo `server/test_db.py` e documentazione (`mappa-codice.md`, `backend.md`, `scalabilita.md`, `autenticazione.md`).
 
 #### PKT-25.5 — [Fase B1] Motore auth server, sessioni `HttpOnly` revocabili, API v2 e CLI admin
-- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
 - **Dipendenze:** `PKT-25.4`.
 - **Perché:** sostituire l'unica chiave statica `POCKETLY_SYNC_KEY` con account su invito, verifica Zero-Knowledge (`scrypt`), sessioni per dispositivo revocabili immediatamente (cookie `HttpOnly` con rotazione + Access Token breve) e API `/api/vaults/{vaultId}/*`.
 - **Come partire:** seguire [autenticazione.md §5.1, §5.3, §6.1–6.2](architettura/autenticazione.md#51-sessioni-revocabili-cookie-httponly-con-rotazione--access-token-in-ram):
@@ -539,6 +539,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Fatto quando:** test Python completi (registrazione con invito, login, salt anti-enumerazione, refresh rotation + reuse family revocation, CSRF `Origin` vs `Host` senza `Referer`, revoca immediata sessione + rimozione push del dispositivo, rate limiting IP+username, isolamento tra vault sync e push con endpoint `https://` pubblici + sender mockato, dual-mode `legacy`/`accounts` e `410 Gone`); `mappa-codice.md` e `backend.md` aggiornati; tutta la checklist di controllo verde.
 - **Storia:**
   - 2026-11-25 aperta dalla scomposizione di `PKT-25` (Jonny).
+  - 2026-12-01 completata nel ramo `feature/pkt-25-autenticazione` (Jonny): creato [`server/auth.py`](../server/auth.py) (`AuthService`, `scrypt`, salt sintetico anti-enumerazione `HMAC-SHA256`, access token HMAC con cache revoca immediata, refresh rotation cookie `HttpOnly` + rilevamento reuse con revoca `token_family`, protezione CSRF esclusiva `Origin` vs `Host` + `X-Pocketly-Client`, `DualRateLimiter` con pruning), creato [`server/cli.py`](../server/cli.py) (`--create-invite [--admin]`, `--list-invites`, `--revoke-invite`, `--create-reset`), esteso [`server/main.py`](../server/main.py) con API REST v2 (`/api/auth/*`, `/api/sessions/*`, `/api/admin/*`, `/api/vaults/{vaultId}/sync` v1/v2 e `/api/vaults/{vaultId}/push/*` preservando `webpush.py`), dual-mode `legacy`/`accounts` con `410 Gone`, `X-Real-IP` fidato solo su loopback e `log_message` sanitizzato; aggiunta suite [`server/test_auth.py`](../server/test_auth.py) e aggiornata documentazione (`mappa-codice.md`, `backend.md`, `autenticazione.md`).
 
 #### PKT-25.6 — [Fase B1] Envelope Encryption client (`vaultDEK`, Recovery Key), policy password e client API
 - **Stato:** da fare · **Priorità:** media · **Chi:** libero

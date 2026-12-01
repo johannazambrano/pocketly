@@ -2,9 +2,12 @@
 source-files:
   - server/main.py
   - server/db.py
+  - server/auth.py
+  - server/cli.py
   - server/webpush.py
   - server/test_main.py
   - server/test_db.py
+  - server/test_auth.py
 verified: 2026-12-01
 ---
 
@@ -16,38 +19,51 @@ Il backend di Pocketly è progettato per essere estremamente leggero, sicuro e p
 
 ## 1. Filosofia: Zero-Dependency Python
 
-Il server è implementato interamente in **Python 3** (3.9 o successivo) utilizzando esclusivamente i moduli della libreria standard (`http.server`, `sqlite3`, `urllib`, `ipaddress`, `hashlib`, `hmac`, `secrets`, `threading`, `json`, `pathlib`). Non richiede pacchetti `pip` o ambienti virtuali.
+Il server è implementato interamente in **Python 3** (3.9 o successivo) utilizzando esclusivamente i moduli della libreria standard (`http.server`, `sqlite3`, `urllib`, `ipaddress`, `hashlib`, `hmac`, `secrets`, `threading`, `json`, `pathlib`, `argparse`, `http.cookies`). Non richiede pacchetti `pip` o ambienti virtuali.
 
 Componenti principali:
-- [`server/main.py`](../../server/main.py): server HTTP multithread con router REST, gestione sync multi-vault (`Store`), rate limiting contro attacchi a forza bruta (`Failures`) e worker di dispatch delle notifiche (`PushStore`).
+- [`server/main.py`](../../server/main.py): server HTTP multithread con router REST v2 e dual-mode `legacy`/`accounts`, gestione sync multi-vault (`Store`), rate limiting (`Failures`, `DualRateLimiter`) e worker di dispatch delle notifiche (`PushStore`).
 - [`server/db.py`](../../server/db.py): gestore connessioni SQLite WAL multi-tenant (`Database`, schema `pocketly.db`, transazioni `BEGIN IMMEDIATE` serializzate intra-processo, migrazione zero-data-loss da JSON legacy).
+- [`server/auth.py`](../../server/auth.py): motore di autenticazione Zero-Knowledge (`AuthService` con `scrypt`, salt sintetico anti-enumerazione, access token HMAC con cache revoca immediata, refresh rotation in cookie `HttpOnly` con revoca dell'intera `token_family` su reuse, protezione CSRF su `Origin` vs `Host` + `X-Pocketly-Client`, `DualRateLimiter`).
+- [`server/cli.py`](../../server/cli.py): interfaccia a riga di comando per il bootstrap dell'amministratore e la gestione di inviti e reset (`--create-invite [--admin]`, `--list-invites`, `--revoke-invite`, `--create-reset`), invocabile anche passando gli argomenti direttamente a `server/main.py`.
 - [`server/webpush.py`](../../server/webpush.py): crittografia Web Push RFC 8291 e RFC 8292. Implementa in puro Python curve ellittiche P-256 (NIST P-256 / secp256r1), firma ECDSA SHA-256 per token VAPID e validazione dei pacchetti cifrati `aes128gcm`.
-- [`server/test_main.py`](../../server/test_main.py) e [`server/test_db.py`](../../server/test_db.py): suite completa di test unitari eseguibile con `npm run test:server` su Windows, macOS e Linux (`node scripts/python.mjs -m unittest discover -s server`).
+- [`server/test_main.py`](../../server/test_main.py), [`server/test_db.py`](../../server/test_db.py) e [`server/test_auth.py`](../../server/test_auth.py): suite completa di test unitari eseguibile con `npm run test:server` su Windows, macOS e Linux (`node scripts/python.mjs -m unittest discover -s server`).
 
-Il server non accetta argomenti da riga di comando: si configura con variabili d'ambiente (`POCKETLY_SYNC_KEY` obbligatoria, almeno 32 caratteri, altrimenti esce con codice 2; `POCKETLY_HOST` default `127.0.0.1`; `POCKETLY_PORT` default `8787`; `POCKETLY_DATA_DIR` default `/var/lib/pocketly`; `POCKETLY_VAPID_SUBJECT`).
+Configurazione via variabili d'ambiente: `POCKETLY_SYNC_KEY` (legacy o transizione; opzionale quando `POCKETLY_TOKEN_SECRET` è impostata o esistono già utenti), `POCKETLY_TOKEN_SECRET` (almeno 32 caratteri, opzionale con fallback generato/persistito in `schema_meta`), `POCKETLY_HOST` (default `127.0.0.1`), `POCKETLY_PORT` (default `8787`), `POCKETLY_DATA_DIR` (default `/var/lib/pocketly`), `POCKETLY_VAPID_SUBJECT`.
 
 ---
 
-## 2. Specifiche API REST
+## 2. Specifiche API REST (v2 e Dual-Mode Legacy)
 
-Tutti gli endpoint risiedono sotto il prefisso `/api/`. L'autenticazione richiede l'header:
-```http
-Authorization: Bearer <CHIAVE_DI_ACCESSO>
-```
-La chiave di accesso viene verificata mediante confronto a tempo costante (`hmac.compare_digest`).
+Tutti gli endpoint risiedono sotto il prefisso `/api/`. Il backend opera in modalità transitoria **dual-mode**:
+- Finché `users` è vuota e `POCKETLY_SYNC_KEY` è presente, `/api/health` espone `authMode: "legacy"` e le rotte v1 (`/api/sync`, `/api/push/*`) restano attive (`Bearer <POCKETLY_SYNC_KEY>`, verificata con `hmac.compare_digest`).
+- Appena si registra il primo utente (o senza `POCKETLY_SYNC_KEY`), `/api/health` passa a `authMode: "accounts"`, tutte le rotte legacy rispondono **`410 Gone`** e gli endpoint v2 usano Access Token brevi (`Authorization: Bearer <accessToken>`, 15 min) + cookie `HttpOnly; Secure; SameSite=Strict; Path=/api/auth` (`pocketly_refresh`, 30 giorni sliding).
 
 ### Tabella degli Endpoint
 
-| Metodo | Path | Autenticato | Descrizione |
+| Metodo | Path | Auth | Descrizione |
 |---|---|---|---|
-| `GET` | `/api/health` | No | Health check, restituisce `{"service": "pocketly-sync", "api": 1}` |
-| `GET` | `/api/sync` | Sì | Restituisce il blob cifrato salvato e l'ETag della versione. Supporta `If-None-Match`. |
-| `PUT` | `/api/sync` | Sì | Scrive un nuovo blob cifrato tramite payload JSON `{"baseVersion": n, "payload": {...}}`. Ritorna `200` con la nuova versione o `409 Conflict` se `baseVersion` non è allineata all'ultima versione remota. |
-| `GET` | `/api/push/config` | Sì | Restituisce la chiave pubblica VAPID del server e la lista dei dispositivi registrati. |
-| `PUT` | `/api/push/subscription` | Sì | Registra o aggiorna la sottoscrizione Web Push di un dispositivo (`deviceId`, `endpoint`, chiavi `p256dh` e `auth`). |
-| `DELETE`| `/api/push/subscription` | Sì | Rimuove un dispositivo registrato (e le sue voci in calendario); il `deviceId` arriva nel corpo JSON `{"deviceId": "..."}`. |
-| `PUT` | `/api/push/schedule` | Sì | Carica la pianificazione delle notifiche cifrate per i dispositivi (`items: [{id, deviceId, fireAt, payload}]` in `aes128gcm`). |
-| `POST`| `/api/push/test` | Sì | Invia una notifica di prova immediata a un dispositivo specificato. Risponde `200` con `{"status": <codice del servizio push>}`; se l'invio fallisce aggiunge `reason` (il campo `reason` del JSON del servizio, es. `BadJwtToken`, o il testo accorciato) e `service` (host dell'endpoint), con `status` 0 se il servizio non è stato raggiunto (`describe_test_result`). `404` se il dispositivo non è registrato. |
+| `GET` | `/api/health` | Pubblico | `{"service": "pocketly-sync", "api": 2, "authMode": "accounts" \| "legacy"}` |
+| `POST` | `/api/auth/params` | Pubblico | Parametri KDF (`kdf`, `iterations`, `salt`) anti-enumerazione per `username` |
+| `POST` | `/api/auth/register` | Codice invito | Crea utente, vault personale e prima sessione (`201` + `Set-Cookie`) |
+| `POST` | `/api/auth/login` | Credenziali | Verifica `authKey` (`scrypt`), emette `accessToken` + cookie `HttpOnly` |
+| `POST` | `/api/auth/refresh` | Cookie + CSRF | Ruota refresh token (rileva reuse revocando la `token_family`), richiede `X-Pocketly-Client: 1` e `Origin == Host` |
+| `POST` | `/api/auth/logout` | Cookie + CSRF / Bearer | Revoca sessione/famiglia e azzera cookie `pocketly_refresh` |
+| `POST` | `/api/auth/change-password` | Bearer | Aggiorna atomicamente KDF, `auth_verifier`, `encrypted_private_key` e `wrapped_dek` (`revokeOtherSessions` opzionale) |
+| `POST` | `/api/auth/recover/blob` | Reset token | Restituisce `encryptedRecoveryBlob` e lista vault senza consumare il token |
+| `POST` | `/api/auth/recover` | Reset token | Ripristina accesso con Recovery Key, revoca vecchie sessioni e crea nuova sessione |
+| `GET` | `/api/sessions` | Bearer | Elenco sessioni attive del profilo |
+| `DELETE` | `/api/sessions/{id}` | Bearer | Revoca immediata sessione (RAM + DB) e rimozione `push_devices` del dispositivo |
+| `GET` / `POST` / `DELETE` | `/api/admin/invites` | Bearer (`admin`) | Lista, creazione e revoca (`DELETE .../invites/{id}`) inviti monouso |
+| `POST` | `/api/admin/password-resets` | Bearer (`admin`) | Emissione token di reset monouso per utente |
+| `GET` / `POST` | `/api/vaults` | Bearer | Elenco vault accessibili e creazione nuovo vault |
+| `GET` / `PUT` | `/api/vaults/{vaultId}/sync` | Bearer (membro) | Sync cifrata E2E v1/v2 (`compression: 'gzip'` opzionale) con `ETag`/`304` e `409 Conflict` |
+| `GET` | `/api/vaults/{vaultId}/push/config` | Bearer (membro) | Chiave pubblica VAPID e dispositivi del solo `vaultId` |
+| `PUT` / `DELETE` | `/api/vaults/{vaultId}/push/subscription` | Bearer (membro) | Registra o rimuove sottoscrizione Web Push del dispositivo nel vault (endpoint `https` pubblici) |
+| `PUT` | `/api/vaults/{vaultId}/push/schedule` | Bearer (membro) | Pianificazione promemoria cifrati `aes128gcm` del vault |
+| `POST` | `/api/vaults/{vaultId}/push/test` | Bearer (membro) | Notifica di prova su un dispositivo del vault (`describe_test_result`) |
+| `GET` / `PUT` | `/api/sync` *(legacy)* | Bearer legacy | Attivo in `authMode: "legacy"`; risponde `410 Gone` in modalità `accounts` |
+| `GET` / `PUT` / `POST` / `DELETE` | `/api/push/*` *(legacy)* | Bearer legacy | Attivo in `authMode: "legacy"`; risponde `410 Gone` in modalità `accounts` |
 
 ---
 
@@ -63,13 +79,13 @@ Se un file legacy `push.json` ancora presente su disco dovesse risultare illeggi
 
 ---
 
-## 4. Rate Limiting e Protezione Brute Force
+## 4. Rate Limiting, Protezione Brute Force e Privacy Log
 
-Il server implementa una tabella in memoria (classe `Failures`) dei tentativi di accesso falliti indicizzata per IP sorgente, a finestra scorrevole:
-- Soglia di errore: 10 tentativi falliti (`MAX_FAILURES = 10`).
-- Finestra: 15 minuti (`FAILURE_WINDOW_SECONDS = 900`); contano solo i fallimenti degli ultimi 15 minuti, quelli più vecchi decadono da soli.
-- Raggiunta la soglia, il server risponde subito `429 Too Many Requests` (`{"error": "too many attempts"}`), senza header `Retry-After`.
-- Una chiamata con la chiave valida non azzera il contatore: i fallimenti recenti restano finché non escono dalla finestra.
+Il server implementa sia `Failures` (per gli endpoint legacy per IP) sia `DualRateLimiter` (in `server/auth.py`, per gli endpoint auth a doppio asse IP + `username`):
+- Soglia di errore: 10 tentativi falliti (`MAX_FAILURES = 10`) su finestra scorrevole di 15 minuti (`FAILURE_WINDOW_SECONDS = 900`).
+- Pruning automatico in memoria quando le chiavi superano la soglia (`256`), rimuovendo gli ingressi scaduti.
+- `X-Real-IP` viene considerato affidabile solo se la connessione proviene da loopback (`127.0.0.1` o `::1`).
+- `Handler.log_message` sanitizza query string e percorsi `/api/users/<redacted>` così username, token, cookie, codici invito e payload non compaiono nei log.
 
 ---
 

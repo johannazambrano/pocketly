@@ -35,17 +35,31 @@ import hmac
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional, Tuple, Union
 
 logger = logging.getLogger('pocketly.server')
 
 try:
+    from server.auth import (
+        AccessTokenClaims,
+        AuthError,
+        AuthService,
+        DualRateLimiter,
+        extract_refresh_cookie,
+        format_clear_refresh_cookie,
+        format_refresh_cookie,
+        valid_device_id,
+        valid_vault_id,
+        verify_csrf_origin_and_header,
+    )
+    from server.cli import has_cli_action, run_cli
     from server.db import Database, LEGACY_VAULT_ID, PushDataError, utc_now_iso
     from server.webpush import (
         PushResponse,
@@ -59,6 +73,19 @@ try:
         vapid_subject_problem,
     )
 except ImportError:
+    from auth import (  # type: ignore[no-redef]
+        AccessTokenClaims,
+        AuthError,
+        AuthService,
+        DualRateLimiter,
+        extract_refresh_cookie,
+        format_clear_refresh_cookie,
+        format_refresh_cookie,
+        valid_device_id,
+        valid_vault_id,
+        verify_csrf_origin_and_header,
+    )
+    from cli import has_cli_action, run_cli  # type: ignore[no-redef]
     from db import Database, LEGACY_VAULT_ID, PushDataError, utc_now_iso  # type: ignore[no-redef]
     from webpush import (  # type: ignore[no-redef]
         PushResponse,
@@ -72,7 +99,7 @@ except ImportError:
         vapid_subject_problem,
     )
 
-API_VERSION = 1
+API_VERSION = 2
 MIN_KEY_LENGTH = 32
 MAX_BODY_BYTES = 5 * 1024 * 1024
 HISTORY_KEEP = 30
@@ -627,34 +654,64 @@ class PushStore:
 
 
 class Failures:
-    def __init__(self):
+    def __init__(self, prune_threshold: int = 256):
         self.lock = threading.Lock()
         self.by_ip: dict[str, list[float]] = {}
+        self.prune_threshold = prune_threshold
+
+    def _prune_unlocked(self, now: float) -> None:
+        if len(self.by_ip) <= self.prune_threshold:
+            return
+        stale = [
+            k for k, ts_list in self.by_ip.items()
+            if not any(now - t < FAILURE_WINDOW_SECONDS for t in ts_list)
+        ]
+        for k in stale:
+            self.by_ip.pop(k, None)
 
     def blocked(self, ip: str) -> bool:
         now = time.monotonic()
         with self.lock:
+            self._prune_unlocked(now)
             recent = [t for t in self.by_ip.get(ip, []) if now - t < FAILURE_WINDOW_SECONDS]
-            self.by_ip[ip] = recent
+            if recent:
+                self.by_ip[ip] = recent
+            else:
+                self.by_ip.pop(ip, None)
             return len(recent) >= MAX_FAILURES
 
     def add(self, ip: str) -> None:
+        now = time.monotonic()
         with self.lock:
-            self.by_ip.setdefault(ip, []).append(time.monotonic())
+            self.by_ip.setdefault(ip, []).append(now)
+            self._prune_unlocked(now)
 
 
 def valid_payload(payload: object) -> bool:
-    """Il server accetta solo dati cifrati: i dati in chiaro non devono mai finire sul disco del server."""
+    """Il server accetta solo dati cifrati v1/v2: i dati in chiaro non devono mai finire sul disco del server."""
+    if not isinstance(payload, dict) or payload.get('format') != ENCRYPTED_FORMAT:
+        return False
+    version = payload.get('version')
+    if version == 2:
+        if not all(isinstance(payload.get(k), str) and len(payload[k]) > 0 for k in ('iv', 'data')):
+            return False
+        compression = payload.get('compression')
+        if compression is not None and compression != 'gzip':
+            return False
+        key_version = payload.get('keyVersion')
+        if key_version is not None and (
+            not isinstance(key_version, int) or isinstance(key_version, bool) or key_version < 1
+        ):
+            return False
+        return True
+    if version is not None and version != 1:
+        return False
+    iterations = payload.get('iterations')
     return (
-        isinstance(payload, dict)
-        and payload.get('format') == ENCRYPTED_FORMAT
-        and all(isinstance(payload.get(k), str) for k in ('salt', 'iv', 'data'))
-        and isinstance(payload.get('iterations'), int)
+        all(isinstance(payload.get(k), str) for k in ('salt', 'iv', 'data'))
+        and isinstance(iterations, int)
+        and not isinstance(iterations, bool)
     )
-
-
-def valid_device_id(value: object) -> bool:
-    return isinstance(value, str) and 8 <= len(value) <= 128
 
 
 def valid_schedule_item(item: object) -> bool:
@@ -679,28 +736,72 @@ def push_safe(method):
         except PushDataError as e:
             logger.error('Richiesta notifiche non servita: %s', e)
             self.send_json(HTTPStatus.SERVICE_UNAVAILABLE, {'error': 'push unavailable'})
+        except AuthError as e:
+            self.send_json(e.status, {'error': e.code, 'message': e.message})
 
     return wrapper
 
 
-def make_handler(store: Store, push_store: PushStore, key: str, failures: Failures):
+_VAULT_ROUTE_RE = re.compile(
+    r'^/api/vaults/([A-Za-z0-9_-]{3,64})/(sync|push/config|push/subscription|push/schedule|push/test)$'
+)
+_SESSION_ITEM_RE = re.compile(r'^/api/sessions/([A-Za-z0-9_-]{1,128})$')
+_INVITE_ITEM_RE = re.compile(r'^/api/admin/invites/([A-Za-z0-9_-]{1,128})$')
+_LOG_QUERY_RE = re.compile(r'\?[^ \t\r\n]*')
+_LOG_USERS_RE = re.compile(r'/api/users/[^ /\t\r\n]+')
+
+
+def _sanitize_log_text(text: str) -> str:
+    text = _LOG_QUERY_RE.sub('', text)
+    text = _LOG_USERS_RE.sub('/api/users/<redacted>', text)
+    return text
+
+
+def make_handler(
+    store: Store,
+    push_store: PushStore,
+    key: str,
+    failures: Failures,
+    auth_service: Optional[AuthService] = None,
+    auth_failures: Optional[DualRateLimiter] = None,
+    secure_cookies: bool = True,
+):
+    resolved_auth = auth_service if auth_service is not None else AuthService(store.db)
+    resolved_auth_failures = auth_failures if auth_failures is not None else DualRateLimiter(
+        max_failures=MAX_FAILURES,
+        window_seconds=FAILURE_WINDOW_SECONDS,
+    )
+
     class Handler(BaseHTTPRequestHandler):
         server_version = 'pocketly-sync'
         sys_version = ''
 
-        def log_message(self, fmt, *args):  # niente dati nei log, solo metodo, percorso ed esito
-            sys.stderr.write('%s %s\n' % (self.client_ip(), fmt % args))
+        def log_message(self, fmt, *args):  # niente dati sensibili nei log: solo IP, metodo/percorso sanitizzato ed esito
+            rendered = _sanitize_log_text(fmt % args)
+            sys.stderr.write('%s %s\n' % (self.client_ip(), rendered))
 
         def client_ip(self) -> str:
-            # Il server ascolta solo in locale: l'indirizzo vero lo passa nginx.
-            return self.headers.get('X-Real-IP') or self.client_address[0]
+            # Fida X-Real-IP solo quando la connessione proviene dal reverse proxy su loopback.
+            peer_ip = self.client_address[0]
+            if peer_ip in ('127.0.0.1', '::1'):
+                forwarded = self.headers.get('X-Real-IP', '').strip()
+                if forwarded:
+                    return forwarded
+            return peer_ip
 
-        def send_json(self, status: int, body: Optional[dict] = None, extra: Optional[dict] = None) -> None:
+        def send_json(
+            self,
+            status: int,
+            body: Optional[dict] = None,
+            extra: Optional[Union[dict[str, str], Iterable[Tuple[str, str]]]] = None,
+        ) -> None:
             raw = b'' if body is None else json.dumps(body, ensure_ascii=False).encode('utf-8')
             self.send_response(status)
             self.send_header('Cache-Control', 'no-store')
-            for k, v in (extra or {}).items():
-                self.send_header(k, v)
+            if extra is not None:
+                items = extra.items() if isinstance(extra, dict) else extra
+                for k, v in items:
+                    self.send_header(k, v)
             if body is not None:
                 self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(raw)))
@@ -709,6 +810,9 @@ def make_handler(store: Store, push_store: PushStore, key: str, failures: Failur
                 self.wfile.write(raw)
 
         def authorized(self) -> bool:
+            if resolved_auth.is_accounts_mode(key):
+                self.send_json(HTTPStatus.GONE, {'error': 'legacy sync retired', 'authMode': 'accounts'})
+                return False
             ip = self.client_ip()
             if failures.blocked(ip):
                 self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {'error': 'too many attempts'})
@@ -720,6 +824,43 @@ def make_handler(store: Store, push_store: PushStore, key: str, failures: Failur
             failures.add(ip)
             self.send_json(HTTPStatus.UNAUTHORIZED, {'error': 'invalid key'})
             return False
+
+        def require_bearer(self) -> Optional[AccessTokenClaims]:
+            auth = self.headers.get('Authorization', '')
+            token = auth[7:].strip() if auth.startswith('Bearer ') else ''
+            claims = resolved_auth.verify_access_token(token) if token else None
+            if claims is None:
+                self.send_json(HTTPStatus.UNAUTHORIZED, {'error': 'unauthorized'})
+                return None
+            return claims
+
+        def require_admin(self) -> Optional[AccessTokenClaims]:
+            claims = self.require_bearer()
+            if claims is None:
+                return None
+            if claims.role != 'admin':
+                self.send_json(HTTPStatus.FORBIDDEN, {'error': 'forbidden'})
+                return None
+            return claims
+
+        def require_vault_member(self, vault_id: str) -> Optional[tuple[AccessTokenClaims, dict]]:
+            claims = self.require_bearer()
+            if claims is None:
+                return None
+            if not valid_vault_id(vault_id):
+                self.send_json(HTTPStatus.FORBIDDEN, {'error': 'forbidden'})
+                return None
+            membership = resolved_auth.get_vault_membership(claims.user_id, vault_id)
+            if membership is None:
+                self.send_json(HTTPStatus.FORBIDDEN, {'error': 'forbidden'})
+                return None
+            return claims, membership
+
+        def require_csrf(self) -> bool:
+            if not verify_csrf_origin_and_header(self.headers):
+                self.send_json(HTTPStatus.FORBIDDEN, {'error': 'csrf check failed'})
+                return False
+            return True
 
         def read_json_body(self) -> Optional[dict]:
             try:
@@ -743,30 +884,137 @@ def make_handler(store: Store, push_store: PushStore, key: str, failures: Failur
         def path_only(self) -> str:
             return self.path.split('?', 1)[0].rstrip('/')
 
+        def _handle_sync_get(self, vault_id: Optional[str] = None) -> None:
+            current = store.read(vault_id=vault_id)
+            etag = f'"{current["version"]}"'
+            if self.headers.get('If-None-Match') == etag:
+                self.send_json(HTTPStatus.NOT_MODIFIED, None, {'ETag': etag})
+                return
+            self.send_json(
+                HTTPStatus.OK,
+                {'version': current['version'], 'updatedAt': current['updatedAt'], 'payload': current['payload']},
+                {'ETag': etag},
+            )
+
+        def _handle_sync_put(self, vault_id: Optional[str] = None) -> None:
+            body = self.read_json_body()
+            if body is None:
+                return
+            base = body.get('baseVersion')
+            payload = body.get('payload')
+            if not isinstance(base, int) or isinstance(base, bool) or not valid_payload(payload):
+                self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid body'})
+                return
+            saved, version = store.save(base, payload, vault_id=vault_id)
+            self.send_json(HTTPStatus.OK if saved else HTTPStatus.CONFLICT, {'version': version})
+
+        def _handle_push_subscription_put(
+            self,
+            vault_id: Optional[str] = None,
+            user_id: Optional[str] = None,
+        ) -> None:
+            body = self.read_json_body()
+            if body is None:
+                return
+            dev_id = body.get('deviceId')
+            endpoint = body.get('endpoint')
+            p256dh = body.get('p256dh')
+            auth = body.get('auth')
+            if (
+                not valid_device_id(dev_id)
+                or not valid_endpoint(endpoint)
+                or not valid_p256dh(p256dh)
+                or not valid_auth_secret(auth)
+            ):
+                self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid subscription'})
+                return
+            push_store.upsert_subscription(
+                dev_id,
+                endpoint,
+                p256dh,
+                auth,
+                vault_id=vault_id,
+                user_id=user_id,
+            )
+            self.send_json(HTTPStatus.OK, {'ok': True})
+
+        def _handle_push_schedule_put(self, vault_id: Optional[str] = None) -> None:
+            body = self.read_json_body()
+            if body is None:
+                return
+            items = body.get('items')
+            if not isinstance(items, list) or len(items) > MAX_PUSH_SCHEDULE or not all(valid_schedule_item(x) for x in items):
+                self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid schedule'})
+                return
+            scheduled = push_store.replace_schedule(items, vault_id=vault_id)
+            self.send_json(HTTPStatus.OK, {'scheduled': scheduled})
+
+        def _handle_push_test_post(self, vault_id: Optional[str] = None) -> None:
+            body = self.read_json_body()
+            if body is None:
+                return
+            dev_id = body.get('deviceId')
+            payload = body.get('payload')
+            if not valid_device_id(dev_id) or not valid_aes128gcm_payload(payload):
+                self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid test payload'})
+                return
+            status = push_store.send_test(dev_id, payload, vault_id=vault_id)
+            if status is None:
+                self.send_json(HTTPStatus.NOT_FOUND, {'error': 'device not registered'})
+                return
+            self.send_json(HTTPStatus.OK, push_store.describe_test_result(dev_id, status, vault_id=vault_id))
+
         @push_safe
         def do_GET(self):
             path = self.path_only()
             if path == '/api/health':
-                self.send_json(HTTPStatus.OK, {'service': 'pocketly-sync', 'api': API_VERSION})
-            elif path == '/api/sync':
+                auth_mode = 'accounts' if resolved_auth.is_accounts_mode(key) else 'legacy'
+                self.send_json(HTTPStatus.OK, {'service': 'pocketly-sync', 'api': API_VERSION, 'authMode': auth_mode})
+                return
+            if path == '/api/sync':
                 if not self.authorized():
                     return
-                current = store.read()
-                etag = f'"{current["version"]}"'
-                if self.headers.get('If-None-Match') == etag:
-                    self.send_json(HTTPStatus.NOT_MODIFIED, None, {'ETag': etag})
-                    return
-                self.send_json(
-                    HTTPStatus.OK,
-                    {'version': current['version'], 'updatedAt': current['updatedAt'], 'payload': current['payload']},
-                    {'ETag': etag},
-                )
-            elif path == '/api/push/config':
+                self._handle_sync_get()
+                return
+            if path == '/api/push/config':
                 if not self.authorized():
                     return
                 self.send_json(HTTPStatus.OK, push_store.config())
-            else:
-                self.send_json(HTTPStatus.NOT_FOUND, {'error': 'not found'})
+                return
+            if path == '/api/sessions':
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                self.send_json(HTTPStatus.OK, {'sessions': resolved_auth.list_sessions(claims.user_id, claims.session_id)})
+                return
+            if path == '/api/admin/invites':
+                claims = self.require_admin()
+                if claims is None:
+                    return
+                self.send_json(HTTPStatus.OK, {'invites': resolved_auth.list_invites()})
+                return
+            if path == '/api/vaults':
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                self.send_json(HTTPStatus.OK, {'vaults': resolved_auth.list_user_vaults(claims.user_id)})
+                return
+
+            vault_match = _VAULT_ROUTE_RE.match(path)
+            if vault_match:
+                vault_id, sub_route = vault_match.group(1), vault_match.group(2)
+                if sub_route == 'sync':
+                    if self.require_vault_member(vault_id) is None:
+                        return
+                    self._handle_sync_get(vault_id=vault_id)
+                    return
+                if sub_route == 'push/config':
+                    if self.require_vault_member(vault_id) is None:
+                        return
+                    self.send_json(HTTPStatus.OK, push_store.config(vault_id=vault_id))
+                    return
+
+            self.send_json(HTTPStatus.NOT_FOUND, {'error': 'not found'})
 
         @push_safe
         def do_PUT(self):
@@ -774,50 +1022,37 @@ def make_handler(store: Store, push_store: PushStore, key: str, failures: Failur
             if path == '/api/sync':
                 if not self.authorized():
                     return
-                body = self.read_json_body()
-                if body is None:
-                    return
-                base = body.get('baseVersion')
-                payload = body.get('payload')
-                if not isinstance(base, int) or isinstance(base, bool) or not valid_payload(payload):
-                    self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid body'})
-                    return
-                saved, version = store.save(base, payload)
-                self.send_json(HTTPStatus.OK if saved else HTTPStatus.CONFLICT, {'version': version})
-            elif path == '/api/push/subscription':
+                self._handle_sync_put()
+                return
+            if path == '/api/push/subscription':
                 if not self.authorized():
                     return
-                body = self.read_json_body()
-                if body is None:
-                    return
-                dev_id = body.get('deviceId')
-                endpoint = body.get('endpoint')
-                p256dh = body.get('p256dh')
-                auth = body.get('auth')
-                if (
-                    not valid_device_id(dev_id)
-                    or not valid_endpoint(endpoint)
-                    or not valid_p256dh(p256dh)
-                    or not valid_auth_secret(auth)
-                ):
-                    self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid subscription'})
-                    return
-                push_store.upsert_subscription(dev_id, endpoint, p256dh, auth)
-                self.send_json(HTTPStatus.OK, {'ok': True})
-            elif path == '/api/push/schedule':
+                self._handle_push_subscription_put()
+                return
+            if path == '/api/push/schedule':
                 if not self.authorized():
                     return
-                body = self.read_json_body()
-                if body is None:
+                self._handle_push_schedule_put()
+                return
+
+            vault_match = _VAULT_ROUTE_RE.match(path)
+            if vault_match:
+                vault_id, sub_route = vault_match.group(1), vault_match.group(2)
+                ctx = self.require_vault_member(vault_id)
+                if ctx is None:
                     return
-                items = body.get('items')
-                if not isinstance(items, list) or len(items) > MAX_PUSH_SCHEDULE or not all(valid_schedule_item(x) for x in items):
-                    self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid schedule'})
+                claims, _ = ctx
+                if sub_route == 'sync':
+                    self._handle_sync_put(vault_id=vault_id)
                     return
-                scheduled = push_store.replace_schedule(items)
-                self.send_json(HTTPStatus.OK, {'scheduled': scheduled})
-            else:
-                self.send_json(HTTPStatus.NOT_FOUND, {'error': 'not found'})
+                if sub_route == 'push/subscription':
+                    self._handle_push_subscription_put(vault_id=vault_id, user_id=claims.user_id)
+                    return
+                if sub_route == 'push/schedule':
+                    self._handle_push_schedule_put(vault_id=vault_id)
+                    return
+
+            self.send_json(HTTPStatus.NOT_FOUND, {'error': 'not found'})
 
         @push_safe
         def do_POST(self):
@@ -825,23 +1060,253 @@ def make_handler(store: Store, push_store: PushStore, key: str, failures: Failur
             if path == '/api/push/test':
                 if not self.authorized():
                     return
+                self._handle_push_test_post()
+                return
+            if path == '/api/sync':
+                self.send_json(HTTPStatus.METHOD_NOT_ALLOWED, {'error': 'method not allowed'})
+                return
+
+            if path == '/api/auth/params':
                 body = self.read_json_body()
                 if body is None:
                     return
-                dev_id = body.get('deviceId')
-                payload = body.get('payload')
-                if not valid_device_id(dev_id) or not valid_aes128gcm_payload(payload):
-                    self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid test payload'})
+                params = resolved_auth.get_kdf_params(body.get('username'))
+                self.send_json(HTTPStatus.OK, params)
+                return
+
+            if path == '/api/auth/register':
+                body = self.read_json_body()
+                if body is None:
                     return
-                status = push_store.send_test(dev_id, payload)
-                if status is None:
-                    self.send_json(HTTPStatus.NOT_FOUND, {'error': 'device not registered'})
+                ip = self.client_ip()
+                uname = body.get('username') if isinstance(body.get('username'), str) else None
+                if resolved_auth_failures.blocked(ip, uname):
+                    self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {'error': 'too many attempts'})
                     return
-                self.send_json(HTTPStatus.OK, push_store.describe_test_result(dev_id, status))
-            elif path == '/api/sync':
-                self.send_json(HTTPStatus.METHOD_NOT_ALLOWED, {'error': 'method not allowed'})
-            else:
-                self.send_json(HTTPStatus.NOT_FOUND, {'error': 'not found'})
+                try:
+                    resp, refresh_tok = resolved_auth.register(
+                        invite_code=body.get('inviteCode'),
+                        username=body.get('username'),
+                        kdf_salt=body.get('kdfSalt'),
+                        kdf_iterations=body.get('kdfIterations'),
+                        auth_key=body.get('authKey'),
+                        public_key=body.get('publicKey'),
+                        encrypted_private_key=body.get('encryptedPrivateKey'),
+                        encrypted_recovery_blob=body.get('encryptedRecoveryBlob'),
+                        wrapped_dek=body.get('wrappedDek'),
+                        vault_name=body.get('vaultName'),
+                        device_id=body.get('deviceId'),
+                        device_name=body.get('deviceName'),
+                    )
+                except AuthError as exc:
+                    resolved_auth_failures.add(ip, uname)
+                    self.send_json(exc.status, {'error': exc.code, 'message': exc.message})
+                    return
+                self.send_json(
+                    HTTPStatus.CREATED,
+                    resp,
+                    [('Set-Cookie', format_refresh_cookie(refresh_tok, secure=secure_cookies))],
+                )
+                return
+
+            if path == '/api/auth/login':
+                body = self.read_json_body()
+                if body is None:
+                    return
+                ip = self.client_ip()
+                uname = body.get('username') if isinstance(body.get('username'), str) else None
+                if resolved_auth_failures.blocked(ip, uname):
+                    self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {'error': 'too many attempts'})
+                    return
+                try:
+                    resp, refresh_tok = resolved_auth.login(
+                        username=body.get('username'),
+                        auth_key=body.get('authKey'),
+                        device_id=body.get('deviceId'),
+                        device_name=body.get('deviceName'),
+                    )
+                except AuthError as exc:
+                    resolved_auth_failures.add(ip, uname)
+                    self.send_json(exc.status, {'error': exc.code, 'message': exc.message})
+                    return
+                self.send_json(
+                    HTTPStatus.OK,
+                    resp,
+                    [('Set-Cookie', format_refresh_cookie(refresh_tok, secure=secure_cookies))],
+                )
+                return
+
+            if path == '/api/auth/refresh':
+                if not self.require_csrf():
+                    return
+                raw_refresh = extract_refresh_cookie(self.headers.get('Cookie'))
+                try:
+                    resp, new_refresh = resolved_auth.refresh_session(raw_refresh)
+                except AuthError as exc:
+                    self.send_json(
+                        exc.status,
+                        {'error': exc.code, 'message': exc.message},
+                        [('Set-Cookie', format_clear_refresh_cookie(secure=secure_cookies))],
+                    )
+                    return
+                self.send_json(
+                    HTTPStatus.OK,
+                    resp,
+                    [('Set-Cookie', format_refresh_cookie(new_refresh, secure=secure_cookies))],
+                )
+                return
+
+            if path == '/api/auth/logout':
+                raw_refresh = extract_refresh_cookie(self.headers.get('Cookie'))
+                auth_header = self.headers.get('Authorization', '')
+                if raw_refresh is not None or not auth_header:
+                    if not self.require_csrf():
+                        return
+                token = auth_header[7:].strip() if auth_header.startswith('Bearer ') else ''
+                claims = resolved_auth.verify_access_token(token) if token else None
+                if claims is not None:
+                    resolved_auth.logout_by_session(claims.session_id, claims.user_id)
+                if raw_refresh:
+                    resolved_auth.logout_by_refresh_token(raw_refresh)
+                self.send_json(
+                    HTTPStatus.OK,
+                    {'ok': True},
+                    [('Set-Cookie', format_clear_refresh_cookie(secure=secure_cookies))],
+                )
+                return
+
+            if path == '/api/auth/change-password':
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                resolved_auth.change_password(
+                    user_id=claims.user_id,
+                    current_session_id=claims.session_id,
+                    current_device_id=claims.device_id,
+                    current_auth_key=body.get('currentAuthKey'),
+                    new_auth_key=body.get('newAuthKey'),
+                    new_kdf_salt=body.get('newKdfSalt'),
+                    new_kdf_iterations=body.get('newKdfIterations'),
+                    encrypted_private_key=body.get('encryptedPrivateKey'),
+                    vault_deks=body.get('vaultDeks'),
+                    encrypted_recovery_blob=body.get('encryptedRecoveryBlob'),
+                    revoke_other_sessions=bool(body.get('revokeOtherSessions', False)),
+                )
+                self.send_json(HTTPStatus.OK, {'ok': True})
+                return
+
+            if path == '/api/auth/recover/blob':
+                body = self.read_json_body()
+                if body is None:
+                    return
+                ip = self.client_ip()
+                uname = body.get('username') if isinstance(body.get('username'), str) else None
+                if resolved_auth_failures.blocked(ip, uname):
+                    self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {'error': 'too many attempts'})
+                    return
+                try:
+                    data = resolved_auth.get_recovery_blob(body.get('username'), body.get('resetToken'))
+                except AuthError as exc:
+                    resolved_auth_failures.add(ip, uname)
+                    self.send_json(exc.status, {'error': exc.code, 'message': exc.message})
+                    return
+                self.send_json(HTTPStatus.OK, data)
+                return
+
+            if path == '/api/auth/recover':
+                body = self.read_json_body()
+                if body is None:
+                    return
+                ip = self.client_ip()
+                uname = body.get('username') if isinstance(body.get('username'), str) else None
+                if resolved_auth_failures.blocked(ip, uname):
+                    self.send_json(HTTPStatus.TOO_MANY_REQUESTS, {'error': 'too many attempts'})
+                    return
+                try:
+                    resp, refresh_tok = resolved_auth.recover_account(
+                        username=body.get('username'),
+                        reset_token=body.get('resetToken'),
+                        new_auth_key=body.get('newAuthKey'),
+                        new_kdf_salt=body.get('newKdfSalt'),
+                        new_kdf_iterations=body.get('newKdfIterations'),
+                        encrypted_private_key=body.get('encryptedPrivateKey'),
+                        vault_deks=body.get('vaultDeks'),
+                        encrypted_recovery_blob=body.get('encryptedRecoveryBlob'),
+                        device_id=body.get('deviceId'),
+                        device_name=body.get('deviceName'),
+                    )
+                except AuthError as exc:
+                    resolved_auth_failures.add(ip, uname)
+                    self.send_json(exc.status, {'error': exc.code, 'message': exc.message})
+                    return
+                self.send_json(
+                    HTTPStatus.OK,
+                    resp,
+                    [('Set-Cookie', format_refresh_cookie(refresh_tok, secure=secure_cookies))],
+                )
+                return
+
+            if path == '/api/admin/invites':
+                claims = self.require_admin()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                role = body.get('role', 'member')
+                ttl_hours = body.get('ttlHours', 24)
+                invite = resolved_auth.create_invite(role=role, ttl_hours=ttl_hours, created_by=claims.user_id)
+                self.send_json(HTTPStatus.CREATED, invite)
+                return
+
+            if path == '/api/admin/password-resets':
+                claims = self.require_admin()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                ttl_hours = body.get('ttlHours', 1)
+                reset = resolved_auth.create_password_reset(
+                    body.get('username'),
+                    ttl_hours=ttl_hours,
+                    created_by=claims.user_id,
+                )
+                self.send_json(HTTPStatus.CREATED, reset)
+                return
+
+            if path == '/api/vaults':
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                created = resolved_auth.create_vault(
+                    user_id=claims.user_id,
+                    name=body.get('name'),
+                    wrapped_dek=body.get('wrappedDek'),
+                    kind=body.get('kind', 'shared'),
+                )
+                self.send_json(HTTPStatus.CREATED, {'vault': created})
+                return
+
+            vault_match = _VAULT_ROUTE_RE.match(path)
+            if vault_match:
+                vault_id, sub_route = vault_match.group(1), vault_match.group(2)
+                if sub_route == 'push/test':
+                    if self.require_vault_member(vault_id) is None:
+                        return
+                    self._handle_push_test_post(vault_id=vault_id)
+                    return
+                if sub_route == 'sync':
+                    self.send_json(HTTPStatus.METHOD_NOT_ALLOWED, {'error': 'method not allowed'})
+                    return
+
+            self.send_json(HTTPStatus.NOT_FOUND, {'error': 'not found'})
 
         @push_safe
         def do_DELETE(self):
@@ -858,8 +1323,57 @@ def make_handler(store: Store, push_store: PushStore, key: str, failures: Failur
                     return
                 push_store.remove_subscription(dev_id)
                 self.send_json(HTTPStatus.OK, {'ok': True})
-            else:
-                self.send_json(HTTPStatus.METHOD_NOT_ALLOWED, {'error': 'method not allowed'})
+                return
+
+            session_match = _SESSION_ITEM_RE.match(path)
+            if session_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                resolved_auth.revoke_session(claims.user_id, session_match.group(1))
+                self.send_json(HTTPStatus.OK, {'ok': True})
+                return
+
+            invite_match = _INVITE_ITEM_RE.match(path)
+            if invite_match:
+                claims = self.require_admin()
+                if claims is None:
+                    return
+                ok = resolved_auth.revoke_invite(invite_match.group(1))
+                if not ok:
+                    self.send_json(HTTPStatus.NOT_FOUND, {'error': 'invite not found'})
+                    return
+                self.send_json(HTTPStatus.OK, {'ok': True})
+                return
+
+            vault_match = _VAULT_ROUTE_RE.match(path)
+            if vault_match:
+                vault_id, sub_route = vault_match.group(1), vault_match.group(2)
+                if sub_route == 'push/subscription':
+                    ctx = self.require_vault_member(vault_id)
+                    if ctx is None:
+                        return
+                    claims, membership = ctx
+                    body = self.read_json_body()
+                    if body is None:
+                        return
+                    dev_id = body.get('deviceId')
+                    if not valid_device_id(dev_id):
+                        self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid deviceId'})
+                        return
+                    if membership['role'] != 'owner' and dev_id != claims.device_id:
+                        row = store.db.connection().execute(
+                            'SELECT user_id FROM push_devices WHERE vault_id = ? AND device_id = ?',
+                            (vault_id, dev_id),
+                        ).fetchone()
+                        if row is not None and row['user_id'] != claims.user_id:
+                            self.send_json(HTTPStatus.FORBIDDEN, {'error': 'forbidden'})
+                            return
+                    push_store.remove_subscription(dev_id, vault_id=vault_id)
+                    self.send_json(HTTPStatus.OK, {'ok': True})
+                    return
+
+            self.send_json(HTTPStatus.METHOD_NOT_ALLOWED, {'error': 'method not allowed'})
 
         do_PATCH = do_POST
 
@@ -870,6 +1384,7 @@ class PocketlyHTTPServer(ThreadingHTTPServer):
     db: Database
     store: Store
     push_store: PushStore
+    auth_service: AuthService
     _stop_event: threading.Event
 
     def server_close(self) -> None:
@@ -884,19 +1399,36 @@ def make_server(
     host: str,
     port: int,
     data_dir: Path,
-    key: str,
+    key: str = '',
     sender=send_web_push,
     start_dispatcher: bool = True,
+    token_secret: Optional[str] = None,
+    secure_cookies: bool = True,
 ) -> PocketlyHTTPServer:
-    if len(key) < MIN_KEY_LENGTH:
+    if key and len(key) < MIN_KEY_LENGTH:
         raise ValueError(f'POCKETLY_SYNC_KEY deve avere almeno {MIN_KEY_LENGTH} caratteri')
     db = Database(data_dir)
     store = Store(data_dir, db=db)
     push_store = PushStore(data_dir, sender=sender, db=db)
-    srv = PocketlyHTTPServer((host, port), make_handler(store, push_store, key, Failures()))
+    auth_service = AuthService(db, token_secret=token_secret)
+    failures = Failures()
+    auth_failures = DualRateLimiter(max_failures=MAX_FAILURES, window_seconds=FAILURE_WINDOW_SECONDS)
+    srv = PocketlyHTTPServer(
+        (host, port),
+        make_handler(
+            store,
+            push_store,
+            key,
+            failures,
+            auth_service=auth_service,
+            auth_failures=auth_failures,
+            secure_cookies=secure_cookies,
+        ),
+    )
     srv.db = db
     srv.store = store
     srv.push_store = push_store
+    srv.auth_service = auth_service
     srv._stop_event = threading.Event()
 
     if start_dispatcher:
@@ -913,16 +1445,26 @@ def make_server(
     return srv
 
 
-def main() -> int:
+def main(argv: Optional[list[str]] = None) -> int:
+    cli_args = sys.argv[1:] if argv is None else argv
+    if has_cli_action(cli_args):
+        return run_cli(cli_args)
+
     key = os.environ.get('POCKETLY_SYNC_KEY', '').strip()
-    if not key:
-        print('POCKETLY_SYNC_KEY non impostata: il server non parte senza chiave.', file=sys.stderr)
-        return 2
+    token_secret = os.environ.get('POCKETLY_TOKEN_SECRET', '').strip() or None
     host = os.environ.get('POCKETLY_HOST', '127.0.0.1')
     port = int(os.environ.get('POCKETLY_PORT', '8787'))
     data_dir = Path(os.environ.get('POCKETLY_DATA_DIR', '/var/lib/pocketly'))
+
+    if not key and not token_secret:
+        with Database(data_dir) as check_db:
+            has_existing_users = check_db.has_users()
+        if not has_existing_users:
+            print('POCKETLY_SYNC_KEY non impostata: il server non parte senza chiave.', file=sys.stderr)
+            return 2
+
     try:
-        server = make_server(host, port, data_dir, key)
+        server = make_server(host, port, data_dir, key, token_secret=token_secret)
     except ValueError as e:
         print(e, file=sys.stderr)
         return 2
