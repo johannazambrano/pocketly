@@ -1,6 +1,8 @@
 ---
 source-files:
   - src/views/DashboardView.vue
+  - src/domain/dashboard.ts
+  - src/composables/useDashboardPanel.ts
   - src/views/BreakdownDetailView.vue
   - src/views/OneTimeView.vue
   - src/views/RecurringView.vue
@@ -76,7 +78,9 @@ Questo documento descrive le 9 viste (8 principali e 1 di dettaglio) e l'inventa
 - **Ruolo:** Hub visivo principale dell'applicazione. All'avvio si posiziona automaticamente sul mese corrente (`finance.selectedMonth`).
 - **Testata:** il titolo è il periodo (`periodTitle`, sempre con l'anno: "Novembre" su iPhone, "Novembre 2026" sul PC accanto al selettore, "Tutto il 2026"; sulla dashboard la barra in alto non mostra l'anno). Su iPhone il titolo grande lo disegna `MonthSelector` (prop `heading`) ed è anche il menu del periodo; su Android resta per i lettori di schermo e il periodo si legge nella barra in alto (`AppHeader`). Le righe dei prossimi addebiti hanno l'iniziale in un cerchio su Android e la freccia › su iPhone (la matita altrove). Riquadri e card prendono la forma della piattaforma dagli stili (`card`, `panel`).
 - **Dati:** Visualizza il riepilogo annuale o mensile (`finance.summary` o `finance.monthSummaryData`). Le cifre e le ripartizioni contano ciò che è già avvenuto (fino a oggi nel periodo in corso, tutto per un periodo passato, il programmato per un mese futuro); la cifra grande dice dove si arriverà. [`BreakdownList`](../../src/components/BreakdownList.vue) riceve `finance.categoryTrends` e `finance.paymentMethodTrends` per mostrare indicatori discreti di trend rispetto alla media dei mesi precedenti (o ritmo medio a oggi). Con l'app vuota mostra solo [`WelcomePanel`](../../src/components/WelcomePanel.vue).
-- **Riquadro principale (`mainFigure`, passato a [`BalancePanel`](../../src/components/BalancePanel.vue)):**
+- **Dove sta il codice:** i conti del riquadro (cifre del periodo, quale cifra grande, `paceSoFar`) sono in [`domain/dashboard.ts`](../../src/domain/dashboard.ts), con i test; le parole in [`useDashboardPanel`](../../src/composables/useDashboardPanel.ts). La vista tiene titolo, annuncio, swipe, prossimi addebiti e ritorno del focus.
+- **Riquadro principale (`mainFigure` in `useDashboardPanel`, passato a [`BalancePanel`](../../src/components/BalancePanel.vue)):**
+  - Quale cifra grande lo decide `mainFigureKind`: `future` (mese futuro), `projected` (periodo in corso con qualcosa ancora in arrivo), `month` / `year` (il risultato).
   - Cifra grande: "Risultato previsto per {mese}" / "Risultato previsto per il {anno}" per il periodo in corso e i mesi futuri; "Risultato di {mese}" / "Risultato dell'anno" per i periodi passati (o "… a oggi" quando previsto e risultato coincidono).
   - Quando il previsto conta su entrate stimate lo si dice sempre sotto la cifra. Se c'è il risultato di oggi (mese o anno in corso) sta nella stessa frase: "Risultato da inizio novembre a oggi: 120,00 €; mancano ancora 1.800,00 € di entrate stimate." (`dashboard.estimateStillToCome`); l'importo di oggi ha lo stesso peso del testo, non il grassetto, perché un negativo in evidenza si leggeva prima della spiegazione. Per un mese futuro resta "Contando X di entrate stimate, non ancora registrate" (`dashboard.countingEstimate`).
   - Se la cifra è positiva solo grazie alla stima (`estimateDecisive`), resta in colore neutro (`main.neutral`) invece del blu, e la frase sulla stima lascia il posto al conto senza stima: "Se le entrate stimate non arrivano: −1.280,19 €" in rosso (`main.withoutEstimate`, chiave `dashboard.withoutEstimate`, valore = previsto − entrate stimate). Il risultato di oggi resta, senza la coda "mancano ancora…".
