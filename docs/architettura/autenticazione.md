@@ -15,6 +15,8 @@ source-files:
   - src/stores/finance.ts
   - src/stores/sync.ts
   - src/stores/notifications.ts
+  - src/stores/auth.ts
+  - src/components/LockScreen.vue
   - src/components/SyncSettings.vue
   - src/components/LoadErrorScreen.vue
   - src/views/SettingsView.vue
@@ -27,7 +29,7 @@ source-files:
   - deploy/proxmox/nginx/pocketly.conf
   - deploy/proxmox/pocketly-sync.service
   - vercel.json
-verified: 2026-11-30
+verified: 2026-12-01
 ---
 
 # Progetto e Piano Implementativo: Autenticazione (PKT-12)

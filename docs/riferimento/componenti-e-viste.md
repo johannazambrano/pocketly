@@ -55,18 +55,19 @@ source-files:
   - src/components/NotificationRulesEditor.vue
   - src/components/SyncSettings.vue
   - src/components/BaseModal.vue
+  - src/components/LockScreen.vue
   - src/components/SearchModal.vue
   - src/components/ConfirmHost.vue
   - src/components/ToastHost.vue
   - src/components/SubmitButton.vue
   - src/components/UpdatePrompt.vue
   - src/components/WelcomePanel.vue
-verified: 2026-11-26
+verified: 2026-12-01
 ---
 
 # Riferimento: Componenti e Viste
 
-Questo documento descrive le 9 viste (8 principali e 1 di dettaglio) e l'inventario dei 40 componenti UI di Pocketly (36 in `src/components/` e 4 in `src/components/settings/`).
+Questo documento descrive le 9 viste (8 principali e 1 di dettaglio) e l'inventario dei 41 componenti UI di Pocketly (37 in `src/components/` e 4 in `src/components/settings/`).
 
 ---
 
@@ -197,6 +198,7 @@ Gli errori stanno sotto il campo sbagliato, non in fondo al modulo: i moduli han
 - **`BaseModal.vue`**: Dialogo modale accessibile. All'apertura il focus va sul titolo (o su `initialFocus`, con `preventScroll`) e alla chiusura torna all'elemento che l'ha aperto; finché è aperto `#app` è `inert` e lo sfondo è bloccato con `createBackgroundScrollLock` ([`modalViewport.ts`](../../src/utils/modalViewport.ts)) salvando e ripristinando la posizione di scorrimento anche su iOS Safari/PWA. L'overlay si adatta a `window.visualViewport` (`readVisualViewportBox`) quando si apre la tastiera virtuale (azzerando eventuali derive di `offsetTop`); il foglio separa testata fissa (maniglia e barra titolo, `touch-none`) e corpo scorrevole solo in verticale (`overflow-x-hidden overflow-y-auto overscroll-contain touch-manipulation`, con guardia `shouldPreventModalTouchMove`, `refreshHorizontalScrollers` e fallback `createHorizontalDragFallback` per evitare trascinamenti 2D e rimbalzi su iPhone mantenendo sempre scorrevoli le barre orizzontali interne come i «Frequenti» anche alla prima apertura con tastiera). Una pila di finestre a livello di modulo dà a ogni finestra uno `z-index` crescente e solo quella in cima risponde a Esc e al Tab, che resta intrappolato dentro. Con la prop `dirty`, chiudere con Esc, ✕ o clic sullo sfondo chiede prima "Scartare le modifiche?" tramite `ui.confirm` (con `cancelLabel` "Continua a modificare"); "Annulla" nel modulo chiude subito. Ha la forma della piattaforma (classe `sheet`): sul telefono foglio dal basso con la maniglia; su iPhone fondo grigio e, con la prop `formId`, barra "Annulla · titolo · Fine" dove Fine invia il modulo con quell'id; su Android angoli di 28 px, titolo grande a sinistra e niente ✕ quando contiene un modulo; sul PC finestra con ✕.
 - **`ConfirmHost.vue`**: Host globale dei dialoghi di conferma richiesti con `ui.confirm` (anche tramite `useConfirmDelete`); usa `cancelLabel` se indicato, altrimenti "Annulla".
 - **`LoadErrorScreen.vue`**: Mostrato da `App.vue` al posto delle pagine quando `finance.loadError` (i dati salvati ci sono ma non si leggono). Dice che non è stato cancellato niente e che l'app non salva né sincronizza finché non li legge; «Riprova» ricarica la pagina, «Scarica i dati salvati» scarica il JSON così com'è (`readStoredDataRaw`).
+- **`LockScreen.vue`**: Schermata di sblocco a tutto schermo mostrata da `App.vue` quando `auth.locked === true` (prima di montare viste, header, barra inferiore e modali). Offre biometria WebAuthn PRF (quando `canUnlockWithBiometric`), PIN locale isolato dai password manager (`autocomplete="off"`, `-webkit-text-security: disc`, `data-1p-ignore`, `data-bwignore`, `data-lpignore`), passphrase compatibile con i password manager (`autocomplete="username"` `sr-only` + `autocomplete="current-password"`) e avviso quando 5 errori PIN distruggono il wrapper PIN; usa solo gettoni semantici di `src/style.css`.
 - **`ToastHost.vue`**: Host per notifiche a comparsa temporanee gestite tramite `useUiStore().toast(...)`, posizionato su mobile sopra il dock flottante e sopra il FAB Android (`appearance.platform`) per evitare sovrapposizioni. Supporta pulsanti di azione interattivi (`actions`, es. «Modifica» e «Annulla» dopo un inserimento rapido 1-tap, con `pointer-events-auto`); gli errori (`kind: 'error'`) e i messaggi con pulsanti restano 10 secondi invece di 3,5 e si chiudono con la ✕ (`dismissToast`); gli errori hanno `role="alert"`. Mentre ci si sta sopra con dito, mouse o tastiera il messaggio non sparisce (`holdToast`), e quando lo si lascia restano 4 secondi (`releaseToast`).
 - **`UpdatePrompt.vue`**: Banner per notificare la disponibilità di una nuova versione PWA scaricata dal service worker (coordinato con la posizione di dock e FAB per piattaforma su mobile). Cerca gli aggiornamenti all'avvio, al ritorno in primo piano (`visibilitychange`, `pageshow`, `focus`, battito che riconosce il risveglio su iPhone), al ritorno della rete e ogni 15 minuti, solo con l'app in vista. Stato e regole in [`useAppUpdate`](../../src/composables/useAppUpdate.ts): si ricarica da sola solo la finestra che ha chiesto l'aggiornamento, le altre mostrano l'avviso.
 - **`WelcomePanel.vue`**: Schermata introduttiva visualizzata al primo avvio su database completamente vuoto.

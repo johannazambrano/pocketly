@@ -1,6 +1,6 @@
 import { get, set } from 'idb-keyval'
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type WatchStopHandle } from 'vue'
 import { addDays, hasUserData, isReminderDue, SNOOZE_DAYS, daysSince, type BackupMeta } from '@/domain/backupReminder'
 import { useFinanceStore } from '@/stores/finance'
 import { clonePlain } from '@/utils/clone'
@@ -29,7 +29,17 @@ export const useBackupStore = defineStore('backup', () => {
     }
   }
 
-  async function init() {
+  let initPromise: Promise<void> | null = null
+  let hashTimer: ReturnType<typeof setTimeout> | undefined
+  let stopHashWatch: WatchStopHandle | null = null
+
+  function onVisibilityChange() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+      now.value = new Date()
+    }
+  }
+
+  async function load() {
     let stored: BackupMeta | undefined
     try {
       stored = await get<BackupMeta>(META_KEY)
@@ -40,19 +50,36 @@ export const useBackupStore = defineStore('backup', () => {
     if (!stored) await persist()
 
     currentHash.value = computeHash()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    watch(
+    stopHashWatch = watch(
       () => finance.data,
       () => {
-        clearTimeout(timer)
-        timer = setTimeout(() => (currentHash.value = computeHash()), 500)
+        clearTimeout(hashTimer)
+        hashTimer = setTimeout(() => (currentHash.value = computeHash()), 500)
       },
       { deep: true },
     )
     // Chi lascia l'app aperta per giorni vede il promemoria comparire al rientro.
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') now.value = new Date()
-    })
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+    }
+  }
+
+  function init(): Promise<void> {
+    initPromise ??= load()
+    return initPromise
+  }
+
+  function cleanup(): void {
+    clearTimeout(hashTimer)
+    hashTimer = undefined
+    stopHashWatch?.()
+    stopHashWatch = null
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+    initPromise = null
+    currentHash.value = null
+    meta.value = null
   }
 
   /** Da chiamare dopo un backup esportato o un ripristino: da questo momento i dati risultano salvati. */
@@ -84,5 +111,5 @@ export const useBackupStore = defineStore('backup', () => {
   /** Giorni di "ritardo" mostrati nel promemoria: dall'ultimo backup oppure, se non c'è mai stato, dall'inizio. */
   const daysOverdue = computed(() => (meta.value ? daysSince(meta.value.lastBackupAt ?? meta.value.startedAt, now.value) : 0))
 
-  return { init, markBackedUp, snooze, lastBackupAt, daysSinceBackup, unsaved, reminderDue, daysOverdue }
+  return { init, cleanup, markBackedUp, snooze, lastBackupAt, daysSinceBackup, unsaved, reminderDue, daysOverdue }
 })

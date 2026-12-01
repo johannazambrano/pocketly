@@ -8,6 +8,7 @@ source-files:
   - src/stores/sync.ts
   - src/stores/notifications.ts
   - src/stores/backup.ts
+  - src/stores/auth.ts
   - src/stores/ui.ts
   - src/composables/useMonthStep.ts
   - src/composables/useConfirmDelete.ts
@@ -21,6 +22,7 @@ source-files:
   - src/components/BalancePanel.vue
   - src/components/BaseModal.vue
   - src/components/BottomNav.vue
+  - src/components/LockScreen.vue
   - src/components/MonthSelector.vue
   - src/components/SubmitButton.vue
   - src/components/ToastHost.vue
@@ -36,7 +38,7 @@ source-files:
   - src/services/authCrypto.ts
   - src/services/localVault.ts
   - vite.config.ts
-verified: 2026-11-30
+verified: 2026-12-01
 ---
 
 # Architettura Frontend
@@ -79,6 +81,7 @@ graph TD
    - `sync`: stato del collegamento con il server di sincronizzazione, credenziali e polling.
    - `notifications`: sottoscrizioni Web Push locali e remote, pianificazione promemoria.
    - `backup`: monitoraggio dell'età dell'ultimo backup esportato e promemoria periodico.
+   - `auth`: blocco locale opzionale dell'app (`useAuthStore` in [`src/stores/auth.ts`](../../src/stores/auth.ts)), auto-lock, limite 5 tentativi PIN, coda navigazione `POCKETLY_NAVIGATE` e gestione wrapper at-rest.
    - `ui`: messaggi toast temporanei (errori e messaggi con pulsanti 10 secondi, fermi mentre ci si sta sopra con `holdToast`/`releaseToast`, chiudibili con `dismissToast`), apertura rapida del modulo "nuova spesa" (`quickAddOpen`), azione "+" contestuale alla vista attiva (`pageAction`, `triggerPrimaryAdd`) e dialoghi di conferma (`confirm`, con `cancelLabel` facoltativo; di serie "Annulla").
 5. **Dominio (`src/domain/`):**
    Funzioni TypeScript pure senza dipendenze dalla reattività di Vue o dal DOM. Totalmente coperte da test unitari veloci.
@@ -97,7 +100,7 @@ Nello store [`finance.ts`](../../src/stores/finance.ts):
 - Tutte le proprietà riassuntive (come `summary`, `forecastRows`, `monthSummaryData`, `incomesOfYear`) sono definite come `computed` e delegano direttamente a funzioni del modulo `src/domain/calculations.ts`.
 - Le modifiche vengono salvate con salvataggio debounce (`scheduleSave`), che pianifica la scrittura su IndexedDB tramite l'interfaccia `DataStore` e, se la sync è attiva, invoca la sincronizzazione verso il server.
 - Il metodo `flush()` permette di forzare la scrittura immediata su disco evitando che modifiche in sospeso vadano perse prima di navigazioni o chiusure.
-- **Ciclo di vita:** `init()` si esegue una volta sola: le chiamate ripetute, anche in contemporanea, aspettano lo stesso caricamento e non registrano un secondo salvataggio automatico né un secondo listener `visibilitychange`. `dispose()` fa il contrario: salva le modifiche in attesa, ferma il salvataggio automatico, toglie il listener e rimette `ready` a `false`, così un nuovo `init()` ricarica da capo; `resetForLock()` chiama `dispose()` e azzera anche `data`, `loadError` e `saveError` in RAM senza toccare IndexedDB (usato al blocco dell'app di `PKT-25`, insieme a `pauseForLock()` sullo store `sync` che rimuove listener, watcher e credenziali in RAM). Lo store delle notifiche fa lo stesso con `init()` e `cleanup()`, che ferma anche il controllo dei promemoria ogni 60 secondi.
+- **Ciclo di vita, avvio condizionato e blocco locale:** `main.ts` inizializza prima `useAuthStore().init()`: finché `auth.locked === true`, `App.vue` monta esclusivamente [`LockScreen`](../../src/components/LockScreen.vue) senza caricare `FinanceData`, `AppHeader`, `BottomNav`, `BackupReminder`, `SearchModal` o `sync`/`notifications`. Eventuali messaggi `POCKETLY_NAVIGATE` da notifica push passano da `auth.handlePushNavigate` e restano in coda fino allo sblocco (`flushPendingNavigation`). Quando `auth.localLockEnabled === true`, `App.vue` rende inoltre un **Privacy Screen** opaco in `Teleport` su `body` al passaggio in background (`visibilitychange` / `pagehide`). Nello store `finance`, `init()` si esegue una volta sola (le chiamate ripetute, anche in contemporanea, aspettano lo stesso caricamento e non registrano un secondo salvataggio automatico né un secondo listener `visibilitychange`); `dispose()` salva le modifiche in attesa, ferma il salvataggio automatico, toglie il listener e rimette `ready` a `false`; `resetForLock()` chiama `dispose()` e azzera anche `data`, `loadError` e `saveError` in RAM senza toccare IndexedDB. Sulla chiamata di `auth.lock()`, lo store chiude modali/ricerca in `ui`, mette in pausa `sync` (`pauseForLock()`), ferma `notifications.cleanup()` (incluso il timer ogni 60 s) e `backup.cleanup()`, invoca `finance.resetForLock()` e infine azzera `localDataKey` con `clearLocalVaultKey()`.
 - **Dati salvati che non si leggono:** se `dataStore.load()` lancia un errore (errore nel codice, dati di una versione più nuova dell'app, archivio rovinato), `init` imposta `loadError` e si ferma: niente dati di partenza, niente salvataggio (`flush()` non scrive con `loadError`) e, in `main.ts`, niente avvio di backup, sincronizzazione e promemoria. Prima l'app ripartiva vuota e salvava sopra, cancellando i dati veri. `App.vue` mostra al posto delle pagine [`LoadErrorScreen`](../../src/components/LoadErrorScreen.vue), con «Riprova» e «Scarica i dati salvati» (`readStoredDataRaw` di `storage.ts`, il JSON così com'è). Senza dati salvati l'avvio resta quello di prima: dati di serie, salvati subito.
 
 ---

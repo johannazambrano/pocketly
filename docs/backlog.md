@@ -39,7 +39,7 @@ collegamento, senza ripeterne il testo.
 | PKT-24 | Scegliere cosa mostrare nella Dashboard | idea da decidere | bassa | libero |
 | PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | in corso | media | Jonny |
 | PKT-25.1 | [Fase A] Primitive crittografiche client e cifratura IndexedDB at-rest | fatto nel ramo, da unire | media | Jonny |
-| PKT-25.2 | [Fase A] Store blocco locale, auto-lock, `LockScreen` e privacy screen | da fare | media | libero |
+| PKT-25.2 | [Fase A] Store blocco locale, auto-lock, `LockScreen` e privacy screen | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.3 | [Fase A] Impostazioni Sicurezza (`/impostazioni/sicurezza`) e notifiche discrete | da fare | media | libero |
 | PKT-25.4 | [Fase B1] Storage server SQLite WAL multi-tenant e migrazione JSON legacy | da fare | media | libero |
 | PKT-25.5 | [Fase B1] Motore auth server, sessioni `HttpOnly` revocabili, API v2 e CLI admin | da fare | media | libero |
@@ -488,7 +488,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-30 completata nel ramo `feature/pkt-25-autenticazione` (Jonny): implementati `authCrypto.ts` (PBKDF2 600k NFC, HKDF separazione domini, wrap/unwrap passphrase e PIN 6+, WebAuthn PRF con rilevamento preventivo host IPv4/IPv6 e riuso `base64.ts`), `localVault.ts` (AES-256-GCM at-rest su `'finance-data'` e `{ serverKey, state }` in `'sync-config'` con AAD dedicati e migrazioni atomiche `setMany`), integrazioni in `storage.ts` (preservata `readStoredDataRaw`), `sync.ts` (`pauseForLock()`) e `finance.ts` (`resetForLock()` sopra `dispose()`), test unitari completi e documentazione aggiornata (`mappa-codice.md`, `dati-e-sincronizzazione.md`, `frontend.md`, `autenticazione.md`).
 
 #### PKT-25.2 — [Fase A] Store blocco locale, auto-lock, `LockScreen` e privacy screen
-- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
 - **Dipendenze:** `PKT-25.1`.
 - **Perché:** orchestrare il ciclo di vita di avvio/blocco/sblocco senza mai caricare `FinanceData` in RAM finché l'app è bloccata, offrendo una schermata di sblocco compatibile con i password manager, con biometria WebAuthn PRF e con PIN locale isolato, più la protezione delle miniature nello switcher app di iOS/Android e il rispetto del blocco anche sui messaggi `POCKETLY_NAVIGATE` delle notifiche push.
 - **Come partire:** seguire [autenticazione.md §4.2–4.3](architettura/autenticazione.md#42-ciclo-di-vita-avvio-auto-lock-e-notifiche-discrete):
@@ -499,6 +499,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Fatto quando:** `src/stores/auth.test.ts` copre avvio sbloccato/bloccato, unlock con passphrase/PIN/PRF, blocco e distruzione PIN dopo 5 errori, auto-lock, azzeramento RAM e coda navigazione da `POCKETLY_NAVIGATE`; verifica visiva di `LockScreen` e privacy screen sulle 6 combinazioni piattaforma × tema; `mappa-codice.md`, `frontend.md` e `componenti-e-viste.md` aggiornati; tutta la checklist di controllo (`test`, `typecheck`, `test:server`, `build`, `docs:check`) verde.
 - **Storia:**
   - 2026-11-25 aperta dalla scomposizione di `PKT-25` (Jonny).
+  - 2026-12-01 completata nel ramo `feature/pkt-25-autenticazione` (Jonny): creati `src/stores/auth.ts` (`AUTH_LOCAL_CONFIG_KEY`, `init`, `unlockWithPassphrase`, `unlockWithPin` con limite 5 tentativi e distruzione automatica wrapper PIN, `unlockWithBiometric`, `lock()` con chiusura modali/overlay e ordine sicuro `resetForLock()` -> `clearLocalVaultKey()`, auto-lock `0`/`1`/`5`/`15`/`null` con gestione ripresa background, coda `POCKETLY_NAVIGATE` ed `enableLocalLock`/`disableLocalLock`) e `src/components/LockScreen.vue` (gettoni semantici sulle 6 combinazioni piattaforma × tema, contratti HTML password manager e isolamento PIN); aggiunti `init()`/`cleanup()` a `backup.ts`, integrati boot condizionato e Privacy Screen in `main.ts`/`App.vue`, traduzioni `it`/`en`, `auth.test.ts` (8 test) e documentazione (`mappa-codice.md`, `frontend.md`, `componenti-e-viste.md`, `README.md`, `autenticazione.md`). Da verificare a vista le 6 combinazioni piattaforma × tema quando `/impostazioni/sicurezza` (`PKT-25.3`) consentirà l'attivazione da UI.
 
 #### PKT-25.3 — [Fase A] Impostazioni Sicurezza (`/impostazioni/sicurezza`) e notifiche discrete
 - **Stato:** da fare · **Priorità:** media · **Chi:** libero
