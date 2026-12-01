@@ -28,6 +28,18 @@ export interface EncryptedBackup {
   data: string
 }
 
+export interface EncryptedBackupV2 {
+  format: typeof ENCRYPTED_FORMAT
+  version: 2
+  iv: string
+  /** Contenuto cifrato con `vaultDEK` (base64), con in coda il codice di autenticazione AES-GCM. */
+  data: string
+  compression?: 'gzip'
+  keyVersion?: number
+}
+
+export type EncryptedSyncPayload = EncryptedBackup | EncryptedBackupV2
+
 /** Password errata oppure file alterato/danneggiato: AES-GCM non permette di distinguere i due casi. */
 export class WrongPasswordError extends Error {
   constructor() {
@@ -56,6 +68,15 @@ export function isCryptoAvailable(): boolean {
 
 export function isEncryptedBackup(raw: unknown): raw is EncryptedBackup {
   return typeof raw === 'object' && raw !== null && (raw as { format?: unknown }).format === ENCRYPTED_FORMAT
+}
+
+export function isEncryptedBackupV2(raw: unknown): raw is EncryptedBackupV2 {
+  return (
+    typeof raw === 'object' &&
+    raw !== null &&
+    (raw as { format?: unknown }).format === ENCRYPTED_FORMAT &&
+    (raw as { version?: unknown }).version === 2
+  )
 }
 
 async function deriveKey(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<CryptoKey> {
@@ -163,4 +184,119 @@ export async function decryptBackup(file: EncryptedBackup, password: string): Pr
   decodeSized(file.salt, SALT_BYTES)
   decodeSized(file.iv, IV_BYTES)
   return decryptWithKey(file, await deriveBackupKey(password, file.salt, file.iterations))
+}
+
+function vaultAad(vaultId: string): Uint8Array<ArrayBuffer> {
+  if (!vaultId || typeof vaultId !== 'string') {
+    throw new EncryptedBackupFormatError('missing vaultId')
+  }
+  const encoded = new TextEncoder().encode(`pocketly-vault:${vaultId}:v2`)
+  const copy = new Uint8Array(encoded.length)
+  copy.set(encoded)
+  return copy
+}
+
+async function runGzipStream(
+  bytes: Uint8Array<ArrayBuffer>,
+  direction: 'compress' | 'decompress',
+): Promise<Uint8Array<ArrayBuffer>> {
+  const stream =
+    direction === 'compress'
+      ? new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))
+      : new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+  const buf = await new Response(stream).arrayBuffer()
+  return new Uint8Array(buf)
+}
+
+/**
+ * Cifra un payload JSON con la `vaultDEK` dell'archivio (formato v2, AAD legato al `vaultId`,
+ * compressione `gzip` opzionale con fallback automatico se `CompressionStream` non è disponibile).
+ */
+export async function encryptWithVaultDek(
+  plaintext: string,
+  vaultDek: CryptoKey,
+  vaultId: string,
+  options?: { keyVersion?: number; compress?: boolean },
+): Promise<EncryptedBackupV2> {
+  if (!isCryptoAvailable()) throw new CryptoUnavailableError()
+  const encoded = new TextEncoder().encode(plaintext)
+  const rawBytes = new Uint8Array(encoded.length)
+  rawBytes.set(encoded)
+
+  let payloadBytes = rawBytes
+  let compression: 'gzip' | undefined
+  if (options?.compress && typeof CompressionStream === 'function') {
+    try {
+      payloadBytes = await runGzipStream(rawBytes, 'compress')
+      compression = 'gzip'
+    } catch {
+      payloadBytes = rawBytes
+      compression = undefined
+    }
+  }
+
+  const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES))
+  const cipher = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: vaultAad(vaultId) },
+    vaultDek,
+    payloadBytes,
+  )
+  const out: EncryptedBackupV2 = {
+    format: ENCRYPTED_FORMAT,
+    version: 2,
+    iv: bytesToBase64(iv),
+    data: bytesToBase64(new Uint8Array(cipher)),
+  }
+  if (compression) out.compression = compression
+  if (typeof options?.keyVersion === 'number' && Number.isInteger(options.keyVersion) && options.keyVersion >= 1) {
+    out.keyVersion = options.keyVersion
+  }
+  return out
+}
+
+/** Decifra un payload v2 cifrato con `vaultDEK`, verificando `AAD = "pocketly-vault:<vaultId>:v2"`. */
+export async function decryptWithVaultDek(
+  file: EncryptedBackupV2,
+  vaultDek: CryptoKey,
+  vaultId: string,
+): Promise<string> {
+  if (!isCryptoAvailable()) throw new CryptoUnavailableError()
+  if (file.format !== ENCRYPTED_FORMAT || file.version !== 2) {
+    throw new EncryptedBackupFormatError('unsupported version')
+  }
+  if (file.compression !== undefined && file.compression !== 'gzip') {
+    throw new EncryptedBackupFormatError('unsupported compression')
+  }
+  const iv = decodeSized(file.iv, IV_BYTES)
+  let data: Uint8Array<ArrayBuffer>
+  try {
+    data = base64ToBytes(file.data)
+  } catch {
+    throw new EncryptedBackupFormatError('bad encoding')
+  }
+  if (data.length < 16) throw new EncryptedBackupFormatError('bad sizes')
+
+  let plainBuf: ArrayBuffer
+  try {
+    plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv, additionalData: vaultAad(vaultId) },
+      vaultDek,
+      data,
+    )
+  } catch {
+    throw new WrongPasswordError()
+  }
+
+  let plainBytes = new Uint8Array(plainBuf)
+  if (file.compression === 'gzip') {
+    if (typeof DecompressionStream !== 'function') {
+      throw new EncryptedBackupFormatError('gzip decompression unavailable')
+    }
+    try {
+      plainBytes = await runGzipStream(plainBytes, 'decompress')
+    } catch {
+      throw new EncryptedBackupFormatError('corrupted gzip payload')
+    }
+  }
+  return new TextDecoder().decode(plainBytes)
 }

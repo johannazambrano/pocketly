@@ -663,6 +663,8 @@ export default {
     problem: {
       serverKey: 'La chiave del server non è corretta.',
       password: 'La password non apre i dati del server. Se è stata cambiata su un altro dispositivo, ricollega questo con la nuova password.',
+      sessionExpired: 'La sessione di questo dispositivo è scaduta o è stata revocata. Accedi di nuovo per riprendere la sincronizzazione.',
+      legacyRetired: 'Il server ora usa gli account Pocketly: la vecchia chiave di sincronizzazione non è più attiva. Accedi con il tuo account per continuare.',
       blocked: 'Troppi tentativi con una chiave sbagliata: il server è bloccato per qualche minuto.',
       offline: 'Il server non risponde. Controlla di essere sulla rete di casa.',
       crypto: 'La cifratura non è disponibile a questo indirizzo: serve HTTPS.',

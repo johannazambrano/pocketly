@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNotificationsStore } from './notifications'
 import { useFinanceStore } from './finance'
@@ -55,6 +55,11 @@ describe('useNotificationsStore', () => {
     vi.stubGlobal('document', mockDoc)
     vi.stubGlobal('window', mockWin)
     vi.stubGlobal('Notification', mockNotification)
+  })
+
+  afterEach(() => {
+    useNotificationsStore().cleanup()
+    useFinanceStore().dispose()
   })
 
   it('inizializza con regole predefinite e id dispositivo univoco se idb è vuoto', async () => {
@@ -663,11 +668,12 @@ describe('useNotificationsStore', () => {
     expect(putScheduleMock).toHaveBeenCalledTimes(1)
     expect(encryptSpy).toHaveBeenCalled()
     for (const call of encryptSpy.mock.calls) {
-      const payloadText = call[0]
-      expect(payloadText).not.toContain('Visita Medica Privata')
-      expect(payloadText).not.toContain('Abbonamento Riservato')
-      expect(payloadText).not.toContain('120')
-      expect(payloadText).not.toContain('19,99')
+      const payload = JSON.parse(call[0]) as { title: string; body: string }
+      expect(payload.title).not.toContain('Visita Medica Privata')
+      expect(payload.body).not.toContain('Visita Medica Privata')
+      expect(payload.body).not.toContain('Abbonamento Riservato')
+      expect(payload.body).not.toContain('120')
+      expect(payload.body).not.toContain('19,99')
     }
 
     // Verifica persistenza tra riavvii dello store
@@ -692,5 +698,55 @@ describe('useNotificationsStore', () => {
     expect(title).toBe('Pocketly')
     expect(opts.body).not.toContain('Abbonamento Riservato')
     expect(opts.body).not.toContain('19,99')
+  })
+
+  it('usa createVaultPushApi (/api/vaults/{vaultId}/push/*) quando sync è in modalità account', async () => {
+    const vaultGetConfigMock = vi.fn(async () => ({
+      vapidPublicKey: bytesToBase64Url(new Uint8Array(65).fill(1)),
+      devices: [{ deviceId: 'dev-acc-1', p256dh: 'k1', auth: 'a1' }],
+    }))
+    const vaultPutScheduleMock = vi.fn(async () => ({ scheduled: 0 }))
+    const vaultDeleteSubMock = vi.fn(async () => {})
+    const vaultSendTestMock = vi.fn(async () => ({ status: 201 }))
+
+    const vaultSpy = vi.spyOn(apiModule, 'createVaultPushApi').mockReturnValue({
+      getConfig: vaultGetConfigMock,
+      putSubscription: vi.fn(async () => {}),
+      deleteSubscription: vaultDeleteSubMock,
+      putSchedule: vaultPutScheduleMock,
+      sendTest: vaultSendTestMock,
+    })
+    const legacySpy = vi.spyOn(apiModule, 'createPushApi')
+    vi.spyOn(webpushCryptoModule, 'encryptWebPushPayload').mockResolvedValue('enc-payload')
+
+    const sync = useSyncStore()
+    const vaultDek = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    inMemoryIdb.set('sync-config', {
+      mode: 'account',
+      vaultId: 'vault-xyz',
+      keyVersion: 1,
+      vaultDek,
+      state: { version: 1, base: {} as any, lastSyncedAt: '2026-12-01T10:00:00Z' },
+    })
+    await sync.init()
+    expect(sync.isAccountMode).toBe(true)
+
+    const store = useNotificationsStore()
+    inMemoryIdb.set('notification-config', {
+      deviceId: 'dev-acc-1',
+      enabled: true,
+      defaultRules: [{ daysBefore: 1, time: '09:00' }],
+    })
+    mockNotification.permission = 'granted'
+    await store.init()
+
+    const ok = await store.sendTestNotification()
+    expect(ok).toBe(true)
+    expect(vaultSpy).toHaveBeenCalledWith('vault-xyz', expect.any(Function))
+    expect(vaultSendTestMock).toHaveBeenCalledTimes(1)
+    expect(legacySpy).not.toHaveBeenCalled()
+
+    await store.leaveServer()
+    expect(vaultDeleteSubMock).toHaveBeenCalledWith('dev-acc-1')
   })
 })

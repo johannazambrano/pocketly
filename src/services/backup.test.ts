@@ -4,10 +4,14 @@ import { fingerprint, stableStringify } from '@/utils/hash'
 import { readBackupFile, serializeBackup } from './backup'
 import {
   decryptBackup,
+  decryptWithVaultDek,
   encryptBackup,
+  encryptWithVaultDek,
   ENCRYPTED_FORMAT,
   EncryptedBackupFormatError,
   isEncryptedBackup,
+  isEncryptedBackupV2,
+  MIN_PASSWORD_LENGTH,
   WrongPasswordError,
 } from './backupCrypto'
 
@@ -131,5 +135,28 @@ describe('impronta dei dati', () => {
     const a = fingerprint(stableStringify({ x: [1, 2, 3] }))
     expect(fingerprint(stableStringify({ x: [1, 2, 4] }))).not.toBe(a)
     expect(fingerprint(stableStringify({ x: [1, 3, 2] }))).not.toBe(a)
+  })
+})
+
+describe('EncryptedBackup v2 con vaultDEK e gzip', () => {
+  it('mantiene MIN_PASSWORD_LENGTH = 8 per i backup manuali v1 e cifra/decifra v2 con AAD su vaultId', async () => {
+    expect(MIN_PASSWORD_LENGTH).toBe(8)
+    const vaultDek = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    const otherDek = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    const payload = JSON.stringify(sample())
+
+    const plainV2 = await encryptWithVaultDek(payload, vaultDek, 'vault-1', { keyVersion: 3, compress: false })
+    expect(isEncryptedBackupV2(plainV2)).toBe(true)
+    expect(plainV2.keyVersion).toBe(3)
+    expect(plainV2.compression).toBeUndefined()
+    expect(await decryptWithVaultDek(plainV2, vaultDek, 'vault-1')).toBe(payload)
+
+    const gzipV2 = await encryptWithVaultDek(payload.repeat(4), vaultDek, 'vault-1', { keyVersion: 1, compress: true })
+    expect(isEncryptedBackupV2(gzipV2)).toBe(true)
+    expect(gzipV2.compression).toBe('gzip')
+    expect(await decryptWithVaultDek(gzipV2, vaultDek, 'vault-1')).toBe(payload.repeat(4))
+
+    await expect(decryptWithVaultDek(gzipV2, vaultDek, 'vault-2')).rejects.toBeInstanceOf(WrongPasswordError)
+    await expect(decryptWithVaultDek(gzipV2, otherDek, 'vault-1')).rejects.toBeInstanceOf(WrongPasswordError)
   })
 })

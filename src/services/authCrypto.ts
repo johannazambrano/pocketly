@@ -18,6 +18,8 @@ export const PRF_SALT_BYTES = 32
 export const WRAPPED_AES256_KEY_BYTES = 48
 export const MIN_PIN_LENGTH = 6
 export const MAX_PIN_ATTEMPTS = 5
+export const MIN_MASTER_PASSWORD_LENGTH = 12
+export const USERNAME_REGEX = /^[a-z0-9._-]{3,32}$/
 
 export const HKDF_INFO = {
   localPassphraseWrap: 'pocketly-local-passphrase-wrap-v1',
@@ -25,6 +27,7 @@ export const HKDF_INFO = {
   localPrfWrap: 'pocketly-local-prf-wrap-v1',
   authKey: 'pocketly-auth-v1',
   masterEncKey: 'pocketly-enc-v1',
+  recoveryWrap: 'pocketly-recovery-wrap-v1',
 } as const
 
 export const WRAP_AAD = {
@@ -32,6 +35,31 @@ export const WRAP_AAD = {
   pin: 'pocketly-local-wrap-v1:pin',
   prf: 'pocketly-local-wrap-v1:prf',
 } as const
+
+export const ENVELOPE_AAD = {
+  privateKeyPrefix: 'pocketly-privkey-v1:',
+  vaultDek: 'pocketly-vault-dek-v1',
+  recoveryBundle: 'pocketly-recovery-v1',
+} as const
+
+export type PasswordFeedbackCode = 'tooShort' | 'addVariety' | 'tooRepetitive' | 'commonPattern'
+
+export interface MasterPasswordEvaluation {
+  valid: boolean
+  minLengthOk: boolean
+  score: 0 | 1 | 2 | 3 | 4
+  feedback: PasswordFeedbackCode[]
+}
+
+export class WeakMasterPasswordError extends Error {
+  readonly feedback: PasswordFeedbackCode[]
+
+  constructor(feedback: PasswordFeedbackCode[]) {
+    super(`weak master password: ${feedback.join(', ')}`)
+    this.name = 'WeakMasterPasswordError'
+    this.feedback = feedback
+  }
+}
 
 export class AuthCryptoFormatError extends Error {
   constructor(reason: string) {
@@ -693,5 +721,453 @@ export async function createWebAuthnPrfWrapper(
     return await wrapKeyWithPrfOutput(dataKey, prfOutput, reg.credentialId, reg.prfSalt)
   } finally {
     prfOutput.fill(0)
+  }
+}
+
+// ============================================================================
+// Livello B — Account Zero-Knowledge (Envelope Encryption, Master Password, Recovery Key)
+// ============================================================================
+
+/** Normalizza e valida lo username esattamente come il backend (`server/auth.py`). */
+export function normalizeUsername(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const normalized = raw.trim().toLowerCase()
+  return USERNAME_REGEX.test(normalized) ? normalized : null
+}
+
+const COMMON_WEAK_PATTERNS = ['012345', '123456', '234567', '345678', '456789', 'abcdef', 'qwerty', 'password', 'pocketly']
+
+/**
+ * Valuta robustezza e pavimento minimo (12 caratteri NFC) della Master Password
+ * per registrazione, cambio password e recupero account (`PKT-14` punto 4).
+ */
+export function evaluateMasterPasswordStrength(password: string): MasterPasswordEvaluation {
+  const nfc = password.normalize('NFC')
+  const chars = [...nfc]
+  const len = chars.length
+  const minLengthOk = len >= MIN_MASTER_PASSWORD_LENGTH
+  const uniqueChars = new Set(chars).size
+  const lower = nfc.toLowerCase()
+
+  const hasLower = /[a-z\u00e0-\u00f6\u00f8-\u00ff]/.test(nfc)
+  const hasUpper = /[A-Z\u00c0-\u00d6\u00d8-\u00de]/.test(nfc)
+  const hasDigit = /\d/.test(nfc)
+  const hasSymbol = /[^a-zA-Z0-9\u00c0-\u00ff\s]/.test(nfc) || /\s/.test(nfc)
+  const classes = [hasLower, hasUpper, hasDigit, hasSymbol].filter(Boolean).length
+
+  const tooRepetitive = len > 0 && (uniqueChars < Math.min(5, Math.max(3, Math.ceil(len / 4))) || /^(.)\1+$/.test(nfc))
+  const commonPattern = COMMON_WEAK_PATTERNS.some((pat) => lower.includes(pat))
+
+  const feedback: PasswordFeedbackCode[] = []
+  if (!minLengthOk) feedback.push('tooShort')
+  if (tooRepetitive) feedback.push('tooRepetitive')
+  if (commonPattern) feedback.push('commonPattern')
+
+  let rawScore = 0
+  if (minLengthOk) rawScore += 1
+  if (len >= 16) rawScore += 1
+  if (classes >= 2) rawScore += 1
+  if (classes >= 3 || (len >= 20 && uniqueChars >= 8)) rawScore += 1
+  if (tooRepetitive || commonPattern) rawScore = Math.min(rawScore, 1)
+
+  const hasEnoughVariety = classes >= 2 || (len >= 16 && uniqueChars >= 6)
+  if (minLengthOk && !tooRepetitive && !commonPattern && !hasEnoughVariety) {
+    feedback.push('addVariety')
+    rawScore = Math.min(rawScore, 1)
+  }
+
+  const score = Math.max(0, Math.min(4, rawScore)) as 0 | 1 | 2 | 3 | 4
+  const valid = minLengthOk && !tooRepetitive && !commonPattern && score >= 2
+
+  return { valid, minLengthOk, score, feedback }
+}
+
+export function assertValidMasterPassword(password: string): void {
+  const evaluation = evaluateMasterPasswordStrength(password)
+  if (!evaluation.valid) throw new WeakMasterPasswordError(evaluation.feedback)
+}
+
+export interface DerivedAccountKeys {
+  /** Chiave di autenticazione (32 byte in base64), inviata al server via HTTPS. */
+  authKey: string
+  /** Chiave AES-256-GCM non estraibile per cifrare chiave privata e `vaultDEK`: non lascia mai il dispositivo. */
+  masterEncKey: CryptoKey
+  salt: string
+  iterations: number
+}
+
+/**
+ * Deriva da Master Password (NFC) due chiavi crittograficamente indipendenti via PBKDF2 -> HKDF:
+ * `authKey` (dominio `pocketly-auth-v1`) e `masterEncKey` non estraibile (dominio `pocketly-enc-v1`).
+ */
+export async function deriveAccountKeys(
+  masterPassword: string,
+  salt?: string,
+  iterations = LOCAL_KDF_ITERATIONS,
+): Promise<DerivedAccountKeys> {
+  assertCrypto()
+  checkIterations(iterations)
+  const saltBytes = salt ? decodeBase64Sized(salt, SALT_BYTES) : randomBytes(SALT_BYTES)
+  const ikm = await derivePbkdf2Bits(masterPassword, saltBytes, iterations)
+  let authKeyBytes: Uint8Array<ArrayBuffer> | null = null
+  try {
+    const hkdfKey = await importHkdfKey(ikm)
+    authKeyBytes = await hkdfDeriveRawBits(hkdfKey, HKDF_INFO.authKey, 256)
+    const masterEncKey = await hkdfDeriveAesKey(
+      hkdfKey,
+      HKDF_INFO.masterEncKey,
+      ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'],
+      false,
+    )
+    return {
+      authKey: bytesToBase64(authKeyBytes),
+      masterEncKey,
+      salt: bytesToBase64(saltBytes),
+      iterations,
+    }
+  } finally {
+    ikm.fill(0)
+    authKeyBytes?.fill(0)
+  }
+}
+
+interface SerializedAesEnvelope {
+  v: 1
+  iv: string
+  data: string
+}
+
+async function sealEnvelope(plaintext: Uint8Array<ArrayBuffer>, key: CryptoKey, aad: string): Promise<string> {
+  assertCrypto()
+  const iv = randomBytes(IV_BYTES)
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: utf8(aad) }, key, plaintext)
+  const envelope: SerializedAesEnvelope = {
+    v: 1,
+    iv: bytesToBase64(iv),
+    data: bytesToBase64(new Uint8Array(cipher)),
+  }
+  return JSON.stringify(envelope)
+}
+
+function parseEnvelope(serialized: string): { iv: Uint8Array<ArrayBuffer>; data: Uint8Array<ArrayBuffer> } {
+  if (typeof serialized !== 'string' || !serialized) throw new AuthCryptoFormatError('empty envelope')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(serialized)
+  } catch {
+    throw new AuthCryptoFormatError('envelope is not valid JSON')
+  }
+  if (typeof parsed !== 'object' || parsed === null) throw new AuthCryptoFormatError('envelope must be an object')
+  const candidate = parsed as Partial<SerializedAesEnvelope>
+  if (candidate.v !== 1 || typeof candidate.iv !== 'string' || typeof candidate.data !== 'string') {
+    throw new AuthCryptoFormatError('invalid envelope fields')
+  }
+  const iv = decodeBase64Sized(candidate.iv, IV_BYTES)
+  let data: Uint8Array<ArrayBuffer>
+  try {
+    data = base64ToBytes(candidate.data)
+  } catch {
+    throw new AuthCryptoFormatError('bad envelope ciphertext base64')
+  }
+  if (data.length < 16) throw new AuthCryptoFormatError('envelope ciphertext too short')
+  return { iv, data }
+}
+
+async function openEnvelope(serialized: string, key: CryptoKey, aad: string): Promise<Uint8Array<ArrayBuffer>> {
+  assertCrypto()
+  const { iv, data } = parseEnvelope(serialized)
+  try {
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: utf8(aad) }, key, data)
+    return new Uint8Array(plain)
+  } catch {
+    throw new AuthUnlockError()
+  }
+}
+
+function privateKeyAad(username: string): string {
+  const norm = normalizeUsername(username)
+  if (!norm) throw new AuthCryptoFormatError('invalid username for private key AAD')
+  return `${ENVELOPE_AAD.privateKeyPrefix}${norm}`
+}
+
+export async function generateUserEcdhKeyPair(): Promise<{
+  publicKey: string
+  privateKeyPkcs8: Uint8Array<ArrayBuffer>
+}> {
+  assertCrypto()
+  const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])
+  const [spki, pkcs8] = await Promise.all([
+    crypto.subtle.exportKey('spki', pair.publicKey),
+    crypto.subtle.exportKey('pkcs8', pair.privateKey),
+  ])
+  return {
+    publicKey: bytesToBase64(new Uint8Array(spki)),
+    privateKeyPkcs8: new Uint8Array(pkcs8),
+  }
+}
+
+export async function encryptUserPrivateKey(
+  privateKeyPkcs8: Uint8Array<ArrayBuffer>,
+  masterEncKey: CryptoKey,
+  username: string,
+): Promise<string> {
+  if (!(privateKeyPkcs8 instanceof Uint8Array) || privateKeyPkcs8.length === 0) {
+    throw new AuthCryptoFormatError('private key cannot be empty')
+  }
+  return sealEnvelope(privateKeyPkcs8, masterEncKey, privateKeyAad(username))
+}
+
+export async function decryptUserPrivateKey(
+  encryptedPrivateKey: string,
+  masterEncKey: CryptoKey,
+  username: string,
+): Promise<Uint8Array<ArrayBuffer>> {
+  return openEnvelope(encryptedPrivateKey, masterEncKey, privateKeyAad(username))
+}
+
+export async function importUserPrivateKey(
+  privateKeyPkcs8: Uint8Array<ArrayBuffer>,
+  extractable = false,
+): Promise<CryptoKey> {
+  assertCrypto()
+  return crypto.subtle.importKey('pkcs8', privateKeyPkcs8, { name: 'ECDH', namedCurve: 'P-256' }, extractable, [
+    'deriveBits',
+  ])
+}
+
+export async function importUserPublicKey(publicKeySpki: string): Promise<CryptoKey> {
+  assertCrypto()
+  let bytes: Uint8Array<ArrayBuffer>
+  try {
+    bytes = base64ToBytes(publicKeySpki)
+  } catch {
+    throw new AuthCryptoFormatError('invalid publicKey base64')
+  }
+  return crypto.subtle.importKey('spki', bytes, { name: 'ECDH', namedCurve: 'P-256' }, true, [])
+}
+
+export async function generateVaultDek(extractable = true): Promise<CryptoKey> {
+  return generateLocalDataKey(extractable)
+}
+
+export async function exportVaultDekRaw(vaultDek: CryptoKey): Promise<string> {
+  assertCrypto()
+  const raw = new Uint8Array(await crypto.subtle.exportKey('raw', vaultDek))
+  try {
+    if (raw.length !== 32) throw new AuthCryptoFormatError('vaultDEK must be 32 bytes')
+    return bytesToBase64(raw)
+  } finally {
+    raw.fill(0)
+  }
+}
+
+export async function importVaultDekRaw(rawBase64: string, extractable = false): Promise<CryptoKey> {
+  const raw = decodeBase64Sized(rawBase64, 32)
+  try {
+    return await importLocalDataKey(raw, extractable)
+  } finally {
+    raw.fill(0)
+  }
+}
+
+export async function wrapVaultDek(vaultDek: CryptoKey, masterEncKey: CryptoKey): Promise<string> {
+  assertCrypto()
+  const { iv, wrappedKey } = await wrapAesKey(vaultDek, masterEncKey, ENVELOPE_AAD.vaultDek)
+  const envelope: SerializedAesEnvelope = { v: 1, iv, data: wrappedKey }
+  return JSON.stringify(envelope)
+}
+
+export async function unwrapVaultDek(
+  wrappedDek: string,
+  masterEncKey: CryptoKey,
+  options?: { extractable?: boolean },
+): Promise<CryptoKey> {
+  assertCrypto()
+  const { iv, data } = parseEnvelope(wrappedDek)
+  if (data.length !== WRAPPED_AES256_KEY_BYTES) {
+    throw new AuthCryptoFormatError('unexpected wrapped vaultDEK byte length')
+  }
+  try {
+    return await crypto.subtle.unwrapKey(
+      'raw',
+      data,
+      masterEncKey,
+      { name: 'AES-GCM', iv, additionalData: utf8(ENVELOPE_AAD.vaultDek) },
+      { name: 'AES-GCM', length: 256 },
+      options?.extractable ?? false,
+      ['encrypt', 'decrypt'],
+    )
+  } catch {
+    throw new AuthUnlockError()
+  }
+}
+
+// --- Recovery Key (256-bit Base32 PKLY-XXXX-...) ----------------------------
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
+const RECOVERY_KEY_PREFIX = 'PKLY'
+const RECOVERY_KEY_BYTES = 32
+const RECOVERY_KEY_BASE32_LEN = 52
+
+function encodeBase32NoPad(bytes: Uint8Array<ArrayBuffer>): string {
+  let bits = 0
+  let value = 0
+  let out = ''
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i]!
+    bits += 8
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31]!
+      bits -= 5
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31]!
+  }
+  return out
+}
+
+function decodeBase32NoPad(encoded: string, expectedBytes: number): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(expectedBytes)
+  let bits = 0
+  let value = 0
+  let index = 0
+  for (let i = 0; i < encoded.length; i++) {
+    const ch = encoded[i]!
+    const idx = BASE32_ALPHABET.indexOf(ch)
+    if (idx === -1) throw new AuthCryptoFormatError('invalid recovery key character')
+    value = (value << 5) | idx
+    bits += 5
+    if (bits >= 8) {
+      if (index >= expectedBytes) throw new AuthCryptoFormatError('recovery key overflow')
+      out[index++] = (value >>> (bits - 8)) & 0xff
+      bits -= 8
+    }
+  }
+  if (index !== expectedBytes) throw new AuthCryptoFormatError('recovery key length mismatch')
+  if (bits > 0 && (value & ((1 << bits) - 1)) !== 0) {
+    throw new AuthCryptoFormatError('invalid recovery key padding bits')
+  }
+  return out
+}
+
+export function formatRecoveryKey(bytes: Uint8Array<ArrayBuffer>): string {
+  if (bytes.length !== RECOVERY_KEY_BYTES) {
+    throw new AuthCryptoFormatError('recovery key must be 32 bytes')
+  }
+  const encoded = encodeBase32NoPad(bytes)
+  const groups: string[] = [RECOVERY_KEY_PREFIX]
+  for (let i = 0; i < encoded.length; i += 4) {
+    groups.push(encoded.slice(i, i + 4))
+  }
+  return groups.join('-')
+}
+
+export function generateRecoveryKey(): string {
+  const bytes = randomBytes(RECOVERY_KEY_BYTES)
+  try {
+    return formatRecoveryKey(bytes)
+  } finally {
+    bytes.fill(0)
+  }
+}
+
+export function parseRecoveryKey(input: string): Uint8Array<ArrayBuffer> {
+  if (typeof input !== 'string') throw new AuthCryptoFormatError('recovery key must be a string')
+  const cleaned = input.trim().toUpperCase().replace(/[\s-]+/g, '')
+  if (!cleaned.startsWith(RECOVERY_KEY_PREFIX)) {
+    throw new AuthCryptoFormatError('missing PKLY prefix in recovery key')
+  }
+  const body = cleaned.slice(RECOVERY_KEY_PREFIX.length)
+  if (body.length !== RECOVERY_KEY_BASE32_LEN) {
+    throw new AuthCryptoFormatError('unexpected recovery key length')
+  }
+  return decodeBase32NoPad(body, RECOVERY_KEY_BYTES)
+}
+
+export async function deriveRecoveryWrapKey(recoveryKeyBytes: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
+  if (recoveryKeyBytes.length !== RECOVERY_KEY_BYTES) {
+    throw new AuthCryptoFormatError('recovery key must be 32 bytes')
+  }
+  return hkdfDeriveAesKey(recoveryKeyBytes, HKDF_INFO.recoveryWrap, ['encrypt', 'decrypt'], false)
+}
+
+interface RecoveryBundlePayload {
+  v: 1
+  privateKeyPkcs8: string
+  personalVaultDek: string
+}
+
+export async function encryptRecoveryBundle(
+  bundle: { privateKeyPkcs8: Uint8Array<ArrayBuffer> | string; personalVaultDek: CryptoKey | string },
+  recoveryKey: string,
+): Promise<string> {
+  assertCrypto()
+  const rkBytes = parseRecoveryKey(recoveryKey)
+  try {
+    const wrapKey = await deriveRecoveryWrapKey(rkBytes)
+    const privateKeyB64 =
+      typeof bundle.privateKeyPkcs8 === 'string'
+        ? bundle.privateKeyPkcs8
+        : bytesToBase64(bundle.privateKeyPkcs8)
+    const dekB64 =
+      typeof bundle.personalVaultDek === 'string'
+        ? bundle.personalVaultDek
+        : await exportVaultDekRaw(bundle.personalVaultDek)
+    const payload: RecoveryBundlePayload = {
+      v: 1,
+      privateKeyPkcs8: privateKeyB64,
+      personalVaultDek: dekB64,
+    }
+    return await sealEnvelope(utf8(JSON.stringify(payload)), wrapKey, ENVELOPE_AAD.recoveryBundle)
+  } finally {
+    rkBytes.fill(0)
+  }
+}
+
+export async function decryptRecoveryBundle(
+  encryptedRecoveryBlob: string,
+  recoveryKey: string,
+): Promise<{ privateKeyPkcs8: Uint8Array<ArrayBuffer>; personalVaultDekRaw: string }> {
+  assertCrypto()
+  const rkBytes = parseRecoveryKey(recoveryKey)
+  try {
+    const wrapKey = await deriveRecoveryWrapKey(rkBytes)
+    const plainBytes = await openEnvelope(encryptedRecoveryBlob, wrapKey, ENVELOPE_AAD.recoveryBundle)
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(plainBytes))
+    } catch {
+      throw new AuthCryptoFormatError('invalid recovery bundle JSON')
+    } finally {
+      plainBytes.fill(0)
+    }
+    if (typeof parsed !== 'object' || parsed === null) {
+      throw new AuthCryptoFormatError('recovery bundle must be an object')
+    }
+    const candidate = parsed as Partial<RecoveryBundlePayload>
+    if (
+      candidate.v !== 1 ||
+      typeof candidate.privateKeyPkcs8 !== 'string' ||
+      typeof candidate.personalVaultDek !== 'string'
+    ) {
+      throw new AuthCryptoFormatError('invalid recovery bundle fields')
+    }
+    decodeBase64Sized(candidate.personalVaultDek, 32)
+    let privateKeyPkcs8: Uint8Array<ArrayBuffer>
+    try {
+      privateKeyPkcs8 = base64ToBytes(candidate.privateKeyPkcs8)
+    } catch {
+      throw new AuthCryptoFormatError('invalid privateKeyPkcs8 in recovery bundle')
+    }
+    if (privateKeyPkcs8.length === 0) {
+      throw new AuthCryptoFormatError('empty privateKeyPkcs8 in recovery bundle')
+    }
+    return {
+      privateKeyPkcs8,
+      personalVaultDekRaw: candidate.personalVaultDek,
+    }
+  } finally {
+    rkBytes.fill(0)
   }
 }

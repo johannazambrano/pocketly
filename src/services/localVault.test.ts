@@ -10,6 +10,7 @@ import {
   encryptSyncConfig,
   FINANCE_DATA_KEY,
   getLocalVaultKey,
+  isAccountSyncConfig,
   isEncryptedLocalRecord,
   isEncryptedSyncConfigRecord,
   isLocalVaultActive,
@@ -21,6 +22,8 @@ import {
   migrateLocalStorageToPlaintext,
   setLocalVaultKey,
   SYNC_CONFIG_KEY,
+  type LegacyEncryptedSyncConfigRecord,
+  type LegacySyncConfigData,
   type SyncConfigData,
 } from './localVault'
 
@@ -147,13 +150,13 @@ describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
       tagIds: [],
     })
 
-    const cfg: SyncConfigData = {
+    const cfg: LegacySyncConfigData = {
       serverKey: 'chiave-server-super-segreta-da-32-char',
       key: derived,
       state: { version: 7, base: baseData, lastSyncedAt: '2026-11-30T10:00:00Z' },
     }
 
-    const encrypted = await encryptSyncConfig(cfg, localKey)
+    const encrypted = (await encryptSyncConfig(cfg, localKey)) as LegacyEncryptedSyncConfigRecord
     expect(isEncryptedSyncConfigRecord(encrypted)).toBe(true)
     expect(encrypted.key).toBe(derived)
     expect(encrypted.key.key.extractable).toBe(false)
@@ -166,8 +169,11 @@ describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
     expect('state' in encrypted).toBe(false)
 
     const back = await decryptSyncConfig(encrypted, localKey)
-    expect(back.serverKey).toBe(cfg.serverKey)
-    expect(back.key).toBe(derived)
+    expect(isAccountSyncConfig(back)).toBe(false)
+    if (!isAccountSyncConfig(back)) {
+      expect(back.serverKey).toBe(cfg.serverKey)
+      expect(back.key).toBe(derived)
+    }
     expect(back.state).toEqual(cfg.state)
 
     const otherKey = await generateLocalDataKey(false)
@@ -224,5 +230,41 @@ describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
     await migrateLocalStorageToPlaintext(localKey)
     expect(idbStore.get(FINANCE_DATA_KEY)).toEqual(financeData)
     expect(idbStore.get(SYNC_CONFIG_KEY)).toEqual(plainSync)
+  })
+
+  it('cifra e decifra AccountSyncConfigData (vaultId, keyVersion, vaultDek non estraibile)', async () => {
+    const localKey = await generateLocalDataKey(false)
+    const vaultDek = await generateLocalDataKey(false)
+    const baseData = createDefaultData('it')
+    baseData.oneTimeExpenses.push({
+      id: 'acc-1',
+      name: 'Spesa account privata',
+      amount: 4200,
+      date: '2026-12-01',
+      categoryId: baseData.categories[0]!.id,
+      paymentMethodId: baseData.paymentMethods[0]!.id,
+      notes: '',
+      tagIds: [],
+    })
+    const accountCfg: SyncConfigData = {
+      mode: 'account',
+      vaultId: 'vault-uuid-123',
+      keyVersion: 2,
+      vaultDek,
+      state: { version: 9, base: baseData, lastSyncedAt: '2026-12-01T10:00:00Z' },
+    }
+    const encrypted = await encryptSyncConfig(accountCfg, localKey)
+    expect(isEncryptedSyncConfigRecord(encrypted)).toBe(true)
+    expect(JSON.stringify(encrypted)).not.toContain('vault-uuid-123')
+    expect(JSON.stringify(encrypted)).not.toContain('Spesa account privata')
+
+    const back = await decryptSyncConfig(encrypted, localKey)
+    expect(isAccountSyncConfig(back)).toBe(true)
+    if (isAccountSyncConfig(back)) {
+      expect(back.vaultId).toBe('vault-uuid-123')
+      expect(back.keyVersion).toBe(2)
+      expect(back.vaultDek).toBe(vaultDek)
+    }
+    expect(back.state).toEqual(accountCfg.state)
   })
 })

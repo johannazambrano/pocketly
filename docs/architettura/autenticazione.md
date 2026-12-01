@@ -12,6 +12,7 @@ source-files:
   - src/services/sync/engine.ts
   - src/services/notifications/api.ts
   - src/services/notifications/webpushCrypto.ts
+  - src/services/auth/api.ts
   - src/stores/finance.ts
   - src/stores/sync.ts
   - src/stores/notifications.ts
@@ -106,10 +107,10 @@ flowchart TD
 - Ogni archivio (`vault_id`, UUID) dispone di una chiave dati casuale **`vaultDEK`** (AES-256-GCM 256 bit).
 - I payload di sincronizzazione sono cifrati con `vaultDEK` in formato `EncryptedBackup` v2 (retrocompatibile in lettura con i backup v1 esportati manualmente, con `AAD = "pocketly-vault:<vaultId>:v2"` e supporto al campo opzionale `compression: 'gzip'` coordinato con [scalabilita.md](./scalabilita.md) §4.4).
 - **Cambio Master Password senza ricifratura dello storico:** l'utente deriva una nuova coppia `(newAuthKey, newMasterEncKey)` con un nuovo `kdf_salt`, ri-cifra localmente solo la propria `encrypted_private_key` e i propri `wrapped_dek`, e invia l'aggiornamento atomico a `POST /api/auth/change-password`.
-- **Recovery Key (recupero Zero-Knowledge senza SMTP):** alla registrazione il client genera una chiave casuale a 256 bit formattata in gruppi leggibili Base32 (es. `PKLY-XXXX-XXXX-...`), mostrata una sola volta con opzione copia, download `Blob` `.txt` e stampa in-page tramite CSS `@media print` (compatibile con la CSP `script-src 'self'` e `Cross-Origin-Opener-Policy: same-origin` di `PKT-14`, evitando popup `window.open()` con HTML/script inline). Da essa deriva una `recoveryWrapKey` che cifra un bundle `{ privateKey, personalVaultDEK }` salvato sul server in `users.encrypted_recovery_blob`. In caso di dimenticanza della Master Password, l'amministratore self-hosted emette un token di reset monouso (via pannello Admin o CLI); l'utente inserisce token + Recovery Key + nuova Master Password, il client decifra il bundle localmente, lo ri-cifra con la nuova `masterEncKey` e completa il ripristino su `POST /api/auth/recover`.
+- **Recovery Key (recupero Zero-Knowledge senza SMTP):** alla registrazione il client genera una chiave casuale a 256 bit formattata in gruppi leggibili Base32 (`PKLY-XXXX-XXXX-...`), mostrata una sola volta con opzione copia, download `Blob` `.txt` e stampa in-page tramite CSS `@media print` (compatibile con la CSP `script-src 'self'` e `Cross-Origin-Opener-Policy: same-origin` di `PKT-14`, evitando popup `window.open()` con HTML/script inline). Da essa deriva una `recoveryWrapKey` (`HKDF-SHA-256`, `info = "pocketly-recovery-wrap-v1"`) che cifra con `AAD = "pocketly-recovery-v1"` un bundle `{ privateKeyPkcs8, personalVaultDek }` salvato sul server in `users.encrypted_recovery_blob`. In caso di dimenticanza della Master Password, l'amministratore self-hosted emette un token di reset monouso (via pannello Admin o CLI); l'utente inserisce token + Recovery Key + nuova Master Password, il client decifra il bundle localmente, lo ri-cifra con la nuova `masterEncKey` e completa il ripristino su `POST /api/auth/recover`.
 
 ### 3.3 Archivi Condivisi Coppia/Famiglia (ECDH P-256)
-- Alla creazione dell'account ogni utente genera una coppia asimmetrica **ECDH P-256** (chiave pubblica in chiaro in `users.public_key`, chiave privata PKCS#8 cifrata con `masterEncKey` e `AAD = "pocketly-privkey-v1:<userId>"` in `users.encrypted_private_key`).
+- Alla creazione dell'account ogni utente genera una coppia asimmetrica **ECDH P-256** (chiave pubblica in chiaro in `users.public_key`, chiave privata PKCS#8 cifrata con `masterEncKey`, `AAD = "pocketly-privkey-v1:<username>"`, e `vaultDEK` wrappata con `AAD = "pocketly-vault-dek-v1"`).
 - **Condivisione di un vault:**
   1. Il proprietario richiede la chiave pubblica dell'invitato (`GET /api/users/{username}/public-key`).
   2. La UI calcola e mostra un **codice di verifica breve (Safety Fingerprint)** ricavato da `SHA-256(publicKey)` (es. 4 blocchi esadecimali/numerici) verificabile di persona o via chat contro eventuali manomissioni del server.

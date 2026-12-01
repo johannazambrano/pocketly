@@ -10,10 +10,14 @@ import { hasUserData } from '@/domain/backupReminder'
 import { deepEqual, mergeFinanceData } from '@/domain/merge'
 import {
   decryptWithKey,
+  decryptWithVaultDek,
   deriveBackupKey,
   encryptWithKey,
+  encryptWithVaultDek,
+  isEncryptedBackupV2,
+  WrongPasswordError,
   type DerivedKey,
-  type EncryptedBackup,
+  type EncryptedSyncPayload,
 } from '@/services/backupCrypto'
 import { parseBackup } from '@/services/migration'
 import type { FinanceData } from '@/types/models'
@@ -46,13 +50,37 @@ export class SyncBusyError extends Error {
 
 const MAX_ATTEMPTS = 3
 
-const snapshot = (data: FinanceData): FinanceData => clonePlain(data)
-
-async function decode(payload: EncryptedBackup, key: DerivedKey): Promise<FinanceData> {
-  return parseBackup(JSON.parse(await decryptWithKey(payload, key)))
+export interface VaultSyncCipher {
+  kind: 'vault'
+  vaultId: string
+  vaultDek: CryptoKey
+  keyVersion?: number
+  compress?: boolean
 }
 
-const encode = (data: FinanceData, key: DerivedKey) => encryptWithKey(JSON.stringify(data), key)
+export type SyncCipher = { kind: 'legacy'; key: DerivedKey } | VaultSyncCipher
+
+const snapshot = (data: FinanceData): FinanceData => clonePlain(data)
+
+async function decodePayload(payload: EncryptedSyncPayload, cipher: SyncCipher): Promise<FinanceData> {
+  if (cipher.kind === 'vault') {
+    if (!isEncryptedBackupV2(payload)) throw new WrongPasswordError()
+    return parseBackup(JSON.parse(await decryptWithVaultDek(payload, cipher.vaultDek, cipher.vaultId)))
+  }
+  if (isEncryptedBackupV2(payload)) throw new WrongPasswordError()
+  return parseBackup(JSON.parse(await decryptWithKey(payload, cipher.key)))
+}
+
+function encodePayload(data: FinanceData, cipher: SyncCipher): Promise<EncryptedSyncPayload> {
+  const json = JSON.stringify(data)
+  if (cipher.kind === 'vault') {
+    return encryptWithVaultDek(json, cipher.vaultDek, cipher.vaultId, {
+      keyVersion: cipher.keyVersion,
+      compress: cipher.compress ?? true,
+    })
+  }
+  return encryptWithKey(json, cipher.key)
+}
 
 const stateFor = (version: number, base: FinanceData): SyncState => ({
   version,
@@ -78,8 +106,9 @@ export async function prepareConnection(api: SyncApi, password: string, local: F
   const res = await api.pull(null)
   if (!res.changed) throw new Error('unexpected 304')
   if (!res.payload) return { kind: 'empty', version: res.version, key: await deriveBackupKey(password) }
+  if (isEncryptedBackupV2(res.payload)) throw new WrongPasswordError()
   const key = await deriveBackupKey(password, res.payload.salt, res.payload.iterations)
-  const remote = await decode(res.payload, key)
+  const remote = await decodePayload(res.payload, { kind: 'legacy', key })
   const kind = hasUserData(local) && !deepEqual(snapshot(local), remote) ? 'choose' : 'server'
   return { kind, version: res.version, key, remote }
 }
@@ -92,7 +121,37 @@ export function useServerData(result: { version: number; remote: FinanceData }):
 /** Carica i dati di questo dispositivo sul server, sostituendo quelli presenti. */
 export async function useDeviceData(api: SyncApi, result: ConnectResult, local: FinanceData): Promise<SyncState> {
   const data = snapshot(local)
-  const res = await api.push(result.version, await encode(data, result.key))
+  const res = await api.push(result.version, await encodePayload(data, { kind: 'legacy', key: result.key }))
+  if (!res.saved) throw new SyncConflictError()
+  return stateFor(res.version, data)
+}
+
+export type VaultConnectResult =
+  | { kind: 'empty'; version: number }
+  | { kind: 'server'; version: number; remote: FinanceData }
+  | { kind: 'choose'; version: number; remote: FinanceData }
+
+export async function prepareVaultConnection(
+  api: SyncApi,
+  cipher: VaultSyncCipher,
+  local: FinanceData,
+): Promise<VaultConnectResult> {
+  const res = await api.pull(null)
+  if (!res.changed) throw new Error('unexpected 304')
+  if (!res.payload) return { kind: 'empty', version: res.version }
+  const remote = await decodePayload(res.payload, cipher)
+  const kind = hasUserData(local) && !deepEqual(snapshot(local), remote) ? 'choose' : 'server'
+  return { kind, version: res.version, remote }
+}
+
+export async function useVaultDeviceData(
+  api: SyncApi,
+  cipher: VaultSyncCipher,
+  version: number,
+  local: FinanceData,
+): Promise<SyncState> {
+  const data = snapshot(local)
+  const res = await api.push(version, await encodePayload(data, cipher))
   if (!res.saved) throw new SyncConflictError()
   return stateFor(res.version, data)
 }
@@ -101,7 +160,8 @@ export async function useDeviceData(api: SyncApi, result: ConnectResult, local: 
 
 export interface SyncContext {
   api: SyncApi
-  key: DerivedKey
+  key?: DerivedKey
+  cipher?: SyncCipher
   state: SyncState
   /** Dati attuali di questo dispositivo, letti al momento: possono cambiare mentre si aspetta il server. */
   getLocal(): FinanceData
@@ -109,11 +169,18 @@ export interface SyncContext {
   setLocal(data: FinanceData): void
 }
 
+function resolveCipher(ctx: SyncContext): SyncCipher {
+  if (ctx.cipher) return ctx.cipher
+  if (ctx.key) return { kind: 'legacy', key: ctx.key }
+  throw new Error('missing sync cipher or key')
+}
+
 /**
  * Un ciclo completo: scarica (se ci sono novità), unisce, invia. In caso di conflitto (un altro dispositivo
  * ha scritto nel frattempo) ricomincia. Restituisce il nuovo stato da salvare.
  */
 export async function syncOnce(ctx: SyncContext): Promise<SyncState> {
+  const cipher = resolveCipher(ctx)
   // La base passa dallo stesso controllo dei dati locali e del server: salvata da una versione precedente dell'app,
   // le mancano i campi che `parseBackup` aggiunge (es. note e tag delle entrate). Senza, dopo un aggiornamento ogni
   // voce sembrerebbe cambiata su questo dispositivo, e nell'unione vincerebbe sulle modifiche fatte altrove.
@@ -134,7 +201,7 @@ export async function syncOnce(ctx: SyncContext): Promise<SyncState> {
       toPush = snapshot(ctx.getLocal())
       baseVersion = res.version
     } else {
-      const remote = await decode(res.payload, ctx.key)
+      const remote = await decodePayload(res.payload, cipher)
       // Unione e scrittura sono sincrone: una modifica fatta mentre si aspettava il server non va persa.
       const merged = mergeFinanceData(state.base, snapshot(ctx.getLocal()), remote)
       if (!deepEqual(merged, snapshot(ctx.getLocal()))) ctx.setLocal(snapshot(merged))
@@ -143,7 +210,7 @@ export async function syncOnce(ctx: SyncContext): Promise<SyncState> {
       baseVersion = res.version
     }
 
-    const pushed = await ctx.api.push(baseVersion, await encode(toPush, ctx.key))
+    const pushed = await ctx.api.push(baseVersion, await encodePayload(toPush, cipher))
     if (pushed.saved) return stateFor(pushed.version, toPush)
     // Conflitto: al giro successivo si scaricano i dati nuovi e si unisce di nuovo partendo dalla stessa base.
   }

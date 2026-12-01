@@ -2,6 +2,7 @@ import { get, set } from 'idb-keyval'
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { LOCALES, i18n } from '@/i18n'
+import { useAuthStore } from '@/stores/auth'
 import { useFinanceStore } from '@/stores/finance'
 import { useSyncStore } from '@/stores/sync'
 import type { NotificationRule } from '@/types/models'
@@ -17,7 +18,9 @@ import {
 } from '@/domain/notifications'
 import {
   createPushApi,
+  createVaultPushApi,
   type EncryptedScheduledPushItem,
+  type PushApi,
 } from '@/services/notifications/api'
 import { encryptWebPushPayload } from '@/services/notifications/webpushCrypto'
 import { base64UrlToBytes, bytesToBase64Url } from '@/utils/base64'
@@ -54,6 +57,17 @@ export interface NotificationConfig {
 export const useNotificationsStore = defineStore('notifications', () => {
   const finance = useFinanceStore()
   const sync = useSyncStore()
+
+  function resolvePushApi(): PushApi | null {
+    if (!sync.enabled) return null
+    if (sync.isAccountMode && sync.activeVaultId) {
+      return createVaultPushApi(sync.activeVaultId, useAuthStore().authenticatedCall)
+    }
+    if (sync.serverKey) {
+      return createPushApi(sync.serverKey)
+    }
+    return null
+  }
 
   const ready = ref(false)
   const enabled = ref(false)
@@ -201,7 +215,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
    * (risposta 404/410 del servizio push), perché quella vecchia punta a un indirizzo che non funziona più.
    */
   async function subscribePush(fresh = false): Promise<boolean> {
-    if (!sync.enabled || !sync.serverKey) {
+    const api = resolvePushApi()
+    if (!api) {
       pushSubscribed.value = false
       return false
     }
@@ -211,7 +226,6 @@ export const useNotificationsStore = defineStore('notifications', () => {
       return false
     }
     try {
-      const api = createPushApi(sync.serverKey)
       const serverConfig = await api.getConfig()
       if (!serverConfig.vapidPublicKey) {
         pushSubscribed.value = false
@@ -274,8 +288,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   async function runSyncPushSchedule(force: boolean): Promise<void> {
     try {
-      if (!sync.enabled || !sync.serverKey) return
-      const api = createPushApi(sync.serverKey)
+      const api = resolvePushApi()
+      if (!api) return
       const serverConfig = await api.getConfig()
 
       // Se questo dispositivo ha le notifiche attive, si assicura di essere registrato
@@ -379,7 +393,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   function syncPushSchedule(force = false): Promise<void> {
-    if (!sync.enabled || !sync.serverKey) {
+    if (!resolvePushApi()) {
       return Promise.resolve()
     }
     if (syncScheduleRunning) {
@@ -399,7 +413,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         }
         currentForce = syncScheduleAgainForce
         syncScheduleAgainForce = false
-      } while (syncScheduleAgain && sync.enabled && sync.serverKey)
+      } while (syncScheduleAgain && Boolean(resolvePushApi()))
     })().finally(() => {
       syncScheduleRunning = null
     })
@@ -530,10 +544,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
       }
     }
 
-    if (sync.enabled && sync.serverKey && deviceId.value) {
+    const pushApiForDisable = resolvePushApi()
+    if (pushApiForDisable && deviceId.value) {
       try {
-        const api = createPushApi(sync.serverKey)
-        await api.deleteSubscription(deviceId.value)
+        await pushApiForDisable.deleteSubscription(deviceId.value)
       } catch (e) {
         console.warn('Errore rimozione sottoscrizione dal server', e)
       }
@@ -555,7 +569,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       const title = t('notifications.testTitle')
       const body = t('notifications.testBody')
 
-      if (sync.enabled && sync.serverKey) {
+      const apiForTest = resolvePushApi()
+      if (apiForTest) {
         try {
           if (enabled.value) {
             const subscribed = await subscribePush()
@@ -563,8 +578,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
               void syncPushSchedule(true)
             }
           }
-          const api = createPushApi(sync.serverKey)
-          const cfg = await api.getConfig()
+          const cfg = await apiForTest.getConfig()
           const myDev = cfg.devices.find((d) => d.deviceId === deviceId.value)
           if (myDev) {
             const payloadJson = JSON.stringify({
@@ -575,7 +589,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
               url: '/ricorrenti',
             })
             const encrypted = await encryptWebPushPayload(payloadJson, myDev.p256dh, myDev.auth)
-            const res = await api.sendTest(deviceId.value, encrypted)
+            const res = await apiForTest.sendTest(deviceId.value, encrypted)
             if (res.status >= 200 && res.status < 300) {
               return true
             }
@@ -728,9 +742,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
    * promemoria con dati non più aggiornati. Le notifiche locali restano attive.
    */
   async function leaveServer(): Promise<void> {
-    if (sync.serverKey && deviceId.value) {
+    const api = resolvePushApi()
+    if (api && deviceId.value) {
       try {
-        await createPushApi(sync.serverKey).deleteSubscription(deviceId.value)
+        await api.deleteSubscription(deviceId.value)
       } catch (e) {
         console.warn('Rimozione dal server non riuscita', e)
       }

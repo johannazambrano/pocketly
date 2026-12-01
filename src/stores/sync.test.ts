@@ -1,15 +1,17 @@
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createDefaultData } from '@/domain/defaults'
-import { generateLocalDataKey } from '@/services/authCrypto'
-import { deriveBackupKey } from '@/services/backupCrypto'
+import { generateLocalDataKey, generateVaultDek } from '@/services/authCrypto'
+import { deriveBackupKey, isEncryptedBackupV2, type EncryptedSyncPayload } from '@/services/backupCrypto'
+import { HttpAuthError, HttpGoneError } from '@/services/http'
 import {
   clearLocalVaultKey,
   encryptSyncConfig,
+  isAccountSyncConfig,
   isEncryptedSyncConfigRecord,
   setLocalVaultKey,
   SYNC_CONFIG_KEY,
-  type SyncConfigData,
+  type LegacySyncConfigData,
 } from '@/services/localVault'
 import { useFinanceStore } from './finance'
 import { useSyncStore } from './sync'
@@ -26,14 +28,32 @@ vi.mock('idb-keyval', () => ({
 }))
 
 const pullSpy = vi.fn(async () => ({ changed: false as const }))
-const pushSpy = vi.fn(async () => ({ saved: true as const, version: 2 }))
+const pushSpy = vi.fn(async (_baseVersion?: number, _payload?: EncryptedSyncPayload) => ({
+  saved: true as const,
+  version: 2,
+}))
+const vaultPullSpy = vi.fn(async () => ({ changed: true as const, version: 0, payload: null }))
+const vaultPushSpy = vi.fn(async (_baseVersion?: number, _payload?: EncryptedSyncPayload) => ({
+  saved: true as const,
+  version: 1,
+}))
 const isServerAvailSpy = vi.fn(async () => true)
+const serverAuthModeSpy = vi.fn((): 'legacy' | 'accounts' => 'legacy')
 
 vi.mock('@/services/sync/api', () => ({
   isSyncServerAvailable: () => isServerAvailSpy(),
+  getSyncServerInfo: async () => ({
+    available: await isServerAvailSpy(),
+    api: 2,
+    authMode: serverAuthModeSpy(),
+  }),
   createSyncApi: () => ({
     pull: pullSpy,
     push: pushSpy,
+  }),
+  createVaultSyncApi: () => ({
+    pull: vaultPullSpy,
+    push: vaultPushSpy,
   }),
 }))
 
@@ -79,7 +99,7 @@ describe('useSyncStore — cifratura sync-config at-rest e pauseForLock', () => 
     vi.useRealTimers()
   })
 
-  async function seedSyncConfig(encryptWithLocalKey: CryptoKey | null): Promise<SyncConfigData> {
+  async function seedSyncConfig(encryptWithLocalKey: CryptoKey | null): Promise<LegacySyncConfigData> {
     const finance = useFinanceStore()
     await finance.init('it')
     const base = createDefaultData('it')
@@ -94,7 +114,7 @@ describe('useSyncStore — cifratura sync-config at-rest e pauseForLock', () => 
       tagIds: [],
     })
     const derived = await deriveBackupKey('sync-secret', undefined, 100_000)
-    const cfg: SyncConfigData = {
+    const cfg: LegacySyncConfigData = {
       serverKey: 'chiave-server-molto-segreta-32-caratteri',
       key: derived,
       state: { version: 1, base, lastSyncedAt: '2026-11-30T09:00:00Z' },
@@ -187,5 +207,49 @@ describe('useSyncStore — cifratura sync-config at-rest e pauseForLock', () => 
     expect(docStub.listenerCount('visibilitychange')).toBe(baseDocVis + 1)
     expect(winStub.listenerCount('online')).toBe(1)
     expect(winStub.listenerCount('focus')).toBe(1)
+  })
+
+  it('supporta connectAccountVault (v2), offline-first, 410 legacyRetired e 401 sessionExpired', async () => {
+    const finance = useFinanceStore()
+    await finance.init('it')
+    const sync = useSyncStore()
+    serverAuthModeSpy.mockReturnValue('accounts')
+    await sync.init()
+    expect(sync.authMode).toBe('accounts')
+
+    const vaultDek = await generateVaultDek(false)
+    vaultPullSpy.mockResolvedValueOnce({ changed: true, version: 0, payload: null })
+    vaultPushSpy.mockResolvedValueOnce({ saved: true, version: 1 })
+    const outcome = await sync.connectAccountVault('vault-acc-1', vaultDek, 1)
+    expect(outcome).toBe('done')
+    expect(sync.isAccountMode).toBe(true)
+    expect(sync.activeVaultId).toBe('vault-acc-1')
+    expect(isEncryptedBackupV2(vaultPushSpy.mock.calls[0]?.[1])).toBe(true)
+
+    const savedCfg = idbStore.get(SYNC_CONFIG_KEY) as Parameters<typeof isAccountSyncConfig>[0]
+    expect(isAccountSyncConfig(savedCfg)).toBe(true)
+
+    // Modalità offline: non chiama il server e imposta stato offline
+    vi.stubGlobal('navigator', { onLine: false })
+    vaultPullSpy.mockClear()
+    await sync.syncNow()
+    expect(vaultPullSpy).not.toHaveBeenCalled()
+    expect(sync.status).toBe('offline')
+
+    // Online con sessione revocata (401) -> sessionExpired
+    vi.stubGlobal('navigator', { onLine: true })
+    vaultPullSpy.mockRejectedValueOnce(new HttpAuthError())
+    await sync.syncNow()
+    expect(sync.status).toBe('error')
+    expect(sync.problem).toBe('sessionExpired')
+
+    // Legacy 410 Gone -> legacyRetired
+    await sync.disconnect()
+    await seedSyncConfig(null)
+    await sync.init()
+    pullSpy.mockRejectedValueOnce(new HttpGoneError())
+    await sync.syncNow()
+    expect(sync.status).toBe('error')
+    expect(sync.problem).toBe('legacyRetired')
   })
 })

@@ -2,7 +2,7 @@
  * Chiamate agli endpoint `/api/push/*` del server (`server/main.py`).
  * Tutti i payload delle notifiche viaggiano già cifrati secondo RFC 8291 (`aes128gcm`).
  */
-import { createHttpClient, HttpUnreachableError } from '@/services/http'
+import { createHttpClient, HttpForbiddenError, HttpGoneError, HttpUnreachableError, type HttpCall } from '@/services/http'
 
 const call = createHttpClient({ baseUrl: '/api/push' })
 
@@ -42,53 +42,66 @@ export interface PushApi {
   sendTest(deviceId: string, payload: string): Promise<{ status: number; reason?: string; service?: string }>
 }
 
-export function createPushApi(serverKey: string): PushApi {
-  const authHeader = { Authorization: `Bearer ${serverKey}` }
-  const jsonHeaders = { ...authHeader, 'Content-Type': 'application/json' }
+function buildPushApi(callFn: HttpCall, prefix: string, baseHeaders: Record<string, string>): PushApi {
+  const jsonHeaders = { ...baseHeaders, 'Content-Type': 'application/json' }
+
+  const checkResponse = (res: Response) => {
+    if (res.status === 403) throw new HttpForbiddenError('vault access denied')
+    if (res.status === 410) throw new HttpGoneError('legacy push retired')
+    if (!res.ok) throw new HttpUnreachableError(`status ${res.status}`)
+  }
 
   return {
     async getConfig() {
-      const res = await call('/config', { method: 'GET', headers: authHeader })
-      if (!res.ok) throw new HttpUnreachableError(`status ${res.status}`)
+      const res = await callFn(`${prefix}/config`, { method: 'GET', headers: baseHeaders })
+      checkResponse(res)
       return (await res.json()) as PushServerConfig
     },
 
     async putSubscription(sub) {
-      const res = await call('/subscription', {
+      const res = await callFn(`${prefix}/subscription`, {
         method: 'PUT',
         headers: jsonHeaders,
         body: JSON.stringify(sub),
       })
-      if (!res.ok) throw new HttpUnreachableError(`status ${res.status}`)
+      checkResponse(res)
     },
 
     async deleteSubscription(deviceId) {
-      const res = await call('/subscription', {
+      const res = await callFn(`${prefix}/subscription`, {
         method: 'DELETE',
         headers: jsonHeaders,
         body: JSON.stringify({ deviceId }),
       })
-      if (!res.ok) throw new HttpUnreachableError(`status ${res.status}`)
+      checkResponse(res)
     },
 
     async putSchedule(items) {
-      const res = await call('/schedule', {
+      const res = await callFn(`${prefix}/schedule`, {
         method: 'PUT',
         headers: jsonHeaders,
         body: JSON.stringify({ items }),
       })
-      if (!res.ok) throw new HttpUnreachableError(`status ${res.status}`)
+      checkResponse(res)
       return (await res.json()) as { scheduled: number }
     },
 
     async sendTest(deviceId, payload) {
-      const res = await call('/test', {
+      const res = await callFn(`${prefix}/test`, {
         method: 'POST',
         headers: jsonHeaders,
         body: JSON.stringify({ deviceId, payload }),
       })
-      if (!res.ok) throw new HttpUnreachableError(`status ${res.status}`)
+      checkResponse(res)
       return (await res.json()) as { status: number; reason?: string; service?: string }
     },
   }
+}
+
+export function createPushApi(serverKey: string): PushApi {
+  return buildPushApi(call, '', { Authorization: `Bearer ${serverKey}` })
+}
+
+export function createVaultPushApi(vaultId: string, authCall: HttpCall): PushApi {
+  return buildPushApi(authCall, `/vaults/${encodeURIComponent(vaultId)}/push`, {})
 }

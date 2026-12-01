@@ -1,16 +1,33 @@
 import { describe, expect, it } from 'vitest'
-import { decryptBackup, encryptWithKey, WrongPasswordError, type EncryptedBackup } from '@/services/backupCrypto'
+import { generateVaultDek } from '@/services/authCrypto'
+import {
+  decryptBackup,
+  encryptWithKey,
+  isEncryptedBackupV2,
+  WrongPasswordError,
+  type EncryptedBackup,
+  type EncryptedSyncPayload,
+} from '@/services/backupCrypto'
 import { NewerFormatError, parseBackup } from '@/services/migration'
 import { CURRENT_SCHEMA_VERSION, type FinanceData, type OneTimeExpense } from '@/types/models'
 import type { PullResult, PushResult, SyncApi } from './api'
-import { prepareConnection, SyncConflictError, syncOnce, useDeviceData, useServerData, type SyncContext } from './engine'
+import {
+  prepareConnection,
+  prepareVaultConnection,
+  SyncConflictError,
+  syncOnce,
+  useDeviceData,
+  useServerData,
+  useVaultDeviceData,
+  type SyncContext,
+} from './engine'
 
 const PASSWORD = 'password-di-prova'
 
 /** Server finto con lo stesso comportamento di server/main.py. */
 class FakeServer {
   version = 0
-  payload: EncryptedBackup | null = null
+  payload: EncryptedSyncPayload | null = null
   /** Eseguito subito prima di rispondere a un push: serve a simulare un altro dispositivo che scrive. */
   beforePush: (() => Promise<void>) | null = null
 
@@ -99,7 +116,7 @@ describe('collegamento', () => {
     expect(server.version).toBe(1)
     expect(JSON.stringify(server.payload)).not.toContain('Caffè')
     // La versione sul server si apre con "Importa backup" e la password.
-    expect(JSON.parse(await decryptBackup(server.payload!, PASSWORD)).oneTimeExpenses).toHaveLength(1)
+    expect(JSON.parse(await decryptBackup(server.payload as EncryptedBackup, PASSWORD)).oneTimeExpenses).toHaveLength(1)
   })
 
   it('un dispositivo senza dati prende quelli del server senza chiedere', async () => {
@@ -120,7 +137,11 @@ describe('collegamento', () => {
 
     const keepsDevice = new Device(server, { ...emptyData(), oneTimeExpenses: [coffee('locale')] })
     expect(await keepsDevice.connect('device')).toBe('choose')
-    expect(JSON.parse(await decryptBackup(server.payload!, PASSWORD)).oneTimeExpenses.map((e: OneTimeExpense) => e.id)).toEqual(['locale'])
+    expect(
+      JSON.parse(await decryptBackup(server.payload as EncryptedBackup, PASSWORD)).oneTimeExpenses.map(
+        (e: OneTimeExpense) => e.id,
+      ),
+    ).toEqual(['locale'])
   })
 
   it('rifiuta una password sbagliata', async () => {
@@ -233,7 +254,7 @@ describe('formato dei dati', () => {
     await a.connect()
     // Un dispositivo con un'app più nuova scrive dati in un formato che questa app non conosce.
     const newer = { ...emptyData(), schemaVersion: CURRENT_SCHEMA_VERSION + 1, campoNuovo: [{ id: 'x' }] }
-    server.payload = await encryptWithKey(JSON.stringify(newer), a.ctx.key)
+    server.payload = await encryptWithKey(JSON.stringify(newer), a.ctx.key!)
     server.version++
     const version = server.version
     a.data.oneTimeExpenses.push(coffee('da-a'))
@@ -273,5 +294,62 @@ describe('aggiornamento dell\'app', () => {
     a.data = parseBackup(JSON.parse(JSON.stringify(a.data)))
     await a.sync()
     expect(a.data.incomes.map((i) => [i.id, i.amount])).toEqual([['i1', 120000]])
+  })
+
+  it('sincronizza un vault con Envelope Encryption v2 (vaultDEK + gzip + merge 3 vie + conflitto 409)', async () => {
+    const server = new FakeServer()
+    const vaultId = 'vault-family-1'
+    const vaultDek = await generateVaultDek(false)
+    const cipher = { kind: 'vault' as const, vaultId, vaultDek, keyVersion: 1, compress: true }
+
+    const dataA = emptyData()
+    dataA.oneTimeExpenses.push(coffee('v-a1'))
+    const connA = await prepareVaultConnection(server.api(), cipher, dataA)
+    expect(connA.kind).toBe('empty')
+    let currentA = dataA
+    let stateA = await useVaultDeviceData(server.api(), cipher, connA.version, currentA)
+    expect(isEncryptedBackupV2(server.payload)).toBe(true)
+
+    let dataB = emptyData()
+    const connB = await prepareVaultConnection(server.api(), cipher, dataB)
+    expect(connB.kind).toBe('server')
+    if (connB.kind === 'server') {
+      dataB = connB.remote
+      stateA = await syncOnce({
+        api: server.api(),
+        cipher,
+        state: stateA,
+        getLocal: () => currentA,
+        setLocal: (d) => {
+          currentA = d
+        },
+      })
+      let stateB = useServerData(connB)
+      expect(dataB.oneTimeExpenses.map((e) => e.id)).toEqual(['v-a1'])
+
+      currentA.oneTimeExpenses.push(coffee('v-a2'))
+      server.beforePush = async () => {
+        dataB.oneTimeExpenses.push(coffee('v-b1'))
+        stateB = await syncOnce({
+          api: server.api(),
+          cipher,
+          state: stateB,
+          getLocal: () => dataB,
+          setLocal: (d) => {
+            dataB = d
+          },
+        })
+      }
+      stateA = await syncOnce({
+        api: server.api(),
+        cipher,
+        state: stateA,
+        getLocal: () => currentA,
+        setLocal: (d) => {
+          currentA = d
+        },
+      })
+      expect(currentA.oneTimeExpenses.map((e) => e.id).sort()).toEqual(['v-a1', 'v-a2', 'v-b1'])
+    }
   })
 })

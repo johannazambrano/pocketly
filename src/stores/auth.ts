@@ -3,25 +3,57 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { i18n } from '@/i18n'
 import {
+  createAuthApi,
+  type AccountUser,
+  type AuthMode,
+  type AuthSessionPayload,
+  type CreatedInvite,
+  type DeviceSessionInfo,
+  type InviteInfo,
+  type PasswordResetTokenInfo,
+  type ServerHealthInfo,
+  type VaultMembership,
+} from '@/services/auth/api'
+import {
+  assertValidMasterPassword,
   AuthUnlockError,
   checkWebAuthnPrfEnvironment,
   createWebAuthnPrfWrapper,
+  decryptRecoveryBundle,
+  decryptUserPrivateKey,
+  deriveAccountKeys,
+  encryptRecoveryBundle,
+  encryptUserPrivateKey,
   evaluateWebAuthnPrf,
   generateLocalDataKey,
+  generateRecoveryKey,
+  generateUserEcdhKeyPair,
+  generateVaultDek,
+  importVaultDekRaw,
   InvalidPinError,
   isValidPin,
+  LOCAL_KDF_ITERATIONS,
   MAX_PIN_ATTEMPTS,
+  normalizeUsername,
   toNonExtractableLocalDataKey,
   unwrapKeyWithPassphrase,
   unwrapKeyWithPin,
   unwrapKeyWithPrfOutput,
+  unwrapVaultDek,
   WebAuthnPrfUnavailableError,
   wrapKeyWithPassphrase,
   wrapKeyWithPin,
+  wrapVaultDek,
   type Pbkdf2KeyWrapper,
   type WebAuthnPrfEnvInput,
   type WebAuthnPrfKeyWrapper,
 } from '@/services/authCrypto'
+import {
+  createAuthenticatedHttpClient,
+  HttpAuthError,
+  HttpUnreachableError,
+  type HttpCall,
+} from '@/services/http'
 import {
   clearLocalVaultKey,
   migrateLocalStorageToEncrypted,
@@ -37,6 +69,7 @@ import { base64ToBytes } from '@/utils/base64'
 import { clonePlain } from '@/utils/clone'
 
 export const AUTH_LOCAL_CONFIG_KEY = 'auth-local-config'
+export const AUTH_DEVICE_ID_KEY = 'auth-device-id'
 
 /** Timeout di auto-lock in minuti (`0` = immediato in background, `null` = solo manuale). */
 export type AutoLockMinutes = 0 | 1 | 5 | 15 | null
@@ -111,6 +144,164 @@ export const useAuthStore = defineStore('auth', () => {
   let hiddenAt: number | null = null
   let lastActivityAt = 0
   let monitoring = false
+
+  // --- Stato Account Zero-Knowledge (solo in RAM) ---------------------------
+  const authApi = createAuthApi()
+  const accountUser = ref<AccountUser | null>(null)
+  const accountVaults = ref<VaultMembership[]>([])
+  const activeVaultId = ref<string | null>(null)
+  const accountSessionId = ref<string | null>(null)
+  const serverAuthMode = ref<AuthMode | null>(null)
+  const accountSessionExpired = ref(false)
+  const hasAccessToken = ref(false)
+
+  let accessToken: string | null = null
+  let accessTokenExpiresAt = 0
+  let masterEncKey: CryptoKey | null = null
+  const vaultDeks = new Map<string, CryptoKey>()
+  let refreshInFlight: Promise<string | null> | null = null
+
+  const isAuthenticated = computed(() => accountUser.value !== null && !accountSessionExpired.value)
+  const isAdmin = computed(() => accountUser.value?.role === 'admin')
+  const activeVault = computed<VaultMembership | null>(
+    () => accountVaults.value.find((v) => v.id === activeVaultId.value) ?? accountVaults.value[0] ?? null,
+  )
+
+  function clearAccountSecrets(): void {
+    accessToken = null
+    accessTokenExpiresAt = 0
+    hasAccessToken.value = false
+    masterEncKey = null
+    vaultDeks.clear()
+    refreshInFlight = null
+  }
+
+  function clearAccountState(): void {
+    clearAccountSecrets()
+    accountUser.value = null
+    accountVaults.value = []
+    activeVaultId.value = null
+    accountSessionId.value = null
+    accountSessionExpired.value = false
+  }
+
+  function applySessionPayload(payload: AuthSessionPayload): void {
+    accessToken = payload.accessToken
+    accessTokenExpiresAt = Date.now() + payload.expiresIn * 1000
+    hasAccessToken.value = true
+    accountSessionId.value = payload.sessionId
+    accountUser.value = payload.user
+    accountVaults.value = payload.vaults
+    accountSessionExpired.value = false
+    if (!activeVaultId.value || !payload.vaults.some((v) => v.id === activeVaultId.value)) {
+      const personal = payload.vaults.find((v) => v.kind === 'personal')
+      activeVaultId.value = personal?.id ?? payload.vaults[0]?.id ?? null
+    }
+  }
+
+  function getValidRamToken(): string | null {
+    if (!accessToken) return null
+    if (Date.now() >= accessTokenExpiresAt - 15_000) return null
+    return accessToken
+  }
+
+  async function refreshSession(): Promise<string | null> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return null
+    }
+    if (refreshInFlight) return refreshInFlight
+    refreshInFlight = (async () => {
+      try {
+        const session = await authApi.refresh()
+        applySessionPayload(session)
+        if (masterEncKey) {
+          for (const v of session.vaults) {
+            if (!vaultDeks.has(v.id)) {
+              try {
+                vaultDeks.set(v.id, await unwrapVaultDek(v.wrappedDek, masterEncKey, { extractable: false }))
+              } catch {
+                // La vaultDEK verrà decifrata quando l'utente inserisce la Master Password.
+              }
+            }
+          }
+        }
+        return session.accessToken
+      } catch (e) {
+        if (e instanceof HttpAuthError) {
+          accessToken = null
+          accessTokenExpiresAt = 0
+          hasAccessToken.value = false
+          accountSessionExpired.value = true
+          return null
+        }
+        if (e instanceof HttpUnreachableError) {
+          return null
+        }
+        return null
+      }
+    })().finally(() => {
+      refreshInFlight = null
+    })
+    return refreshInFlight
+  }
+
+  const authenticatedCall: HttpCall = createAuthenticatedHttpClient({
+    baseUrl: '/api',
+    getAccessToken: () => getValidRamToken(),
+    refreshAccessToken: refreshSession,
+  })
+
+  async function runWithToken<T>(fn: (token: string) => Promise<T>): Promise<T> {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new HttpUnreachableError('offline')
+    }
+    let token = getValidRamToken()
+    if (!token) {
+      token = await refreshSession()
+      if (!token) throw new HttpAuthError()
+    }
+    try {
+      return await fn(token)
+    } catch (e) {
+      if (!(e instanceof HttpAuthError)) throw e
+      const nextToken = await refreshSession()
+      if (!nextToken) throw e
+      return fn(nextToken)
+    }
+  }
+
+  async function getOrCreateDeviceId(): Promise<string> {
+    try {
+      const existing = await get<unknown>(AUTH_DEVICE_ID_KEY)
+      if (typeof existing === 'string' && existing.length >= 8 && existing.length <= 128) {
+        return existing
+      }
+    } catch {
+      // Fallback in memoria se IndexedDB non è disponibile.
+    }
+    const generated =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`
+    try {
+      await set(AUTH_DEVICE_ID_KEY, generated)
+    } catch {
+      // Non bloccante.
+    }
+    return generated
+  }
+
+  function defaultDeviceName(): string {
+    if (typeof navigator === 'undefined') return 'Pocketly Web'
+    const ua = navigator.userAgent || ''
+    if (/iPhone/i.test(ua)) return 'iPhone'
+    if (/iPad/i.test(ua)) return 'iPad'
+    if (/Android/i.test(ua)) return 'Android'
+    if (/Mac OS X|Macintosh/i.test(ua)) return 'Mac'
+    if (/Windows/i.test(ua)) return 'Windows PC'
+    if (/Linux/i.test(ua)) return 'Linux PC'
+    return 'Pocketly Web'
+  }
 
   async function persistConfig(next: AuthLocalConfig): Promise<void> {
     const clean = clonePlain(next)
@@ -335,6 +526,7 @@ export const useAuthStore = defineStore('auth', () => {
     // Reset finance prima di cancellare la chiave in RAM per poter cifrare eventuali modifiche in sospeso.
     await finance.resetForLock()
     clearLocalVaultKey()
+    clearAccountSecrets()
     locked.value = true
   }
 
@@ -349,6 +541,8 @@ export const useAuthStore = defineStore('auth', () => {
   function dispose(): void {
     stopAutoLockMonitoring()
     clearLocalVaultKey()
+    clearAccountState()
+    serverAuthMode.value = null
     config.value = null
     initPromise = null
     lockPromise = null
@@ -506,6 +700,290 @@ export const useAuthStore = defineStore('auth', () => {
     await persistConfig({ ...cfg, biometricWrapper: null })
   }
 
+  // --- Azioni Account Zero-Knowledge (Livello B) ---------------------------
+
+  async function checkServerAuthMode(): Promise<ServerHealthInfo> {
+    const info = await authApi.getHealth()
+    serverAuthMode.value = info.available ? info.authMode : null
+    return info
+  }
+
+  async function registerAccount(input: {
+    inviteCode: string
+    username: string
+    masterPassword: string
+    vaultName?: string
+    deviceName?: string
+    iterations?: number
+  }): Promise<{ recoveryKey: string; session: AuthSessionPayload; personalVaultDek: CryptoKey }> {
+    const cleanUsername = normalizeUsername(input.username)
+    if (!cleanUsername) throw new Error('invalid username')
+    assertValidMasterPassword(input.masterPassword)
+
+    const derived = await deriveAccountKeys(
+      input.masterPassword,
+      undefined,
+      input.iterations ?? LOCAL_KDF_ITERATIONS,
+    )
+    const keypair = await generateUserEcdhKeyPair()
+    const extractableDek = await generateVaultDek(true)
+    const recoveryKey = generateRecoveryKey()
+    let encryptedPrivateKey: string
+    let wrappedDek: string
+    let encryptedRecoveryBlob: string
+    try {
+      encryptedPrivateKey = await encryptUserPrivateKey(keypair.privateKeyPkcs8, derived.masterEncKey, cleanUsername)
+      wrappedDek = await wrapVaultDek(extractableDek, derived.masterEncKey)
+      encryptedRecoveryBlob = await encryptRecoveryBundle(
+        { privateKeyPkcs8: keypair.privateKeyPkcs8, personalVaultDek: extractableDek },
+        recoveryKey,
+      )
+    } finally {
+      keypair.privateKeyPkcs8.fill(0)
+    }
+
+    const deviceId = await getOrCreateDeviceId()
+    const session = await authApi.register({
+      inviteCode: input.inviteCode.trim(),
+      username: cleanUsername,
+      kdfSalt: derived.salt,
+      kdfIterations: derived.iterations,
+      authKey: derived.authKey,
+      publicKey: keypair.publicKey,
+      encryptedPrivateKey,
+      encryptedRecoveryBlob,
+      wrappedDek,
+      vaultName: input.vaultName,
+      deviceId,
+      deviceName: (input.deviceName ?? defaultDeviceName()).trim().slice(0, 120) || 'Pocketly Web',
+    })
+
+    masterEncKey = derived.masterEncKey
+    vaultDeks.clear()
+    const personalVault = session.vaults.find((v) => v.kind === 'personal') ?? session.vaults[0]
+    let personalVaultDek: CryptoKey | null = null
+    for (const v of session.vaults) {
+      const unwrapped = await unwrapVaultDek(v.wrappedDek, derived.masterEncKey, { extractable: false })
+      vaultDeks.set(v.id, unwrapped)
+      if (personalVault && v.id === personalVault.id) personalVaultDek = unwrapped
+    }
+    if (!personalVaultDek) {
+      personalVaultDek = await toNonExtractableLocalDataKey(extractableDek)
+    }
+    applySessionPayload(session)
+    serverAuthMode.value = 'accounts'
+
+    if (config.value?.enabled) {
+      await persistConfig({ ...config.value, username: cleanUsername })
+    }
+
+    return { recoveryKey, session, personalVaultDek }
+  }
+
+  async function loginAccount(input: {
+    username: string
+    masterPassword: string
+    deviceName?: string
+  }): Promise<{ session: AuthSessionPayload; vaultDeks: Map<string, CryptoKey> }> {
+    const cleanUsername = normalizeUsername(input.username)
+    if (!cleanUsername) throw new Error('invalid username')
+    const params = await authApi.getKdfParams(cleanUsername)
+    const derived = await deriveAccountKeys(input.masterPassword, params.salt, params.iterations)
+    const deviceId = await getOrCreateDeviceId()
+    const session = await authApi.login({
+      username: cleanUsername,
+      authKey: derived.authKey,
+      deviceId,
+      deviceName: (input.deviceName ?? defaultDeviceName()).trim().slice(0, 120) || 'Pocketly Web',
+    })
+
+    masterEncKey = derived.masterEncKey
+    vaultDeks.clear()
+    for (const v of session.vaults) {
+      vaultDeks.set(v.id, await unwrapVaultDek(v.wrappedDek, derived.masterEncKey, { extractable: false }))
+    }
+    applySessionPayload(session)
+    serverAuthMode.value = 'accounts'
+
+    if (config.value?.enabled) {
+      await persistConfig({ ...config.value, username: cleanUsername })
+    }
+
+    return { session, vaultDeks: new Map(vaultDeks) }
+  }
+
+  async function logoutAccount(): Promise<void> {
+    try {
+      await authApi.logout(accessToken)
+    } catch {
+      // Logout locale best-effort anche offline o con sessione già revocata.
+    } finally {
+      clearAccountState()
+    }
+  }
+
+  async function changeAccountPassword(input: {
+    currentPassword: string
+    newPassword: string
+    revokeOtherSessions?: boolean
+    iterations?: number
+  }): Promise<void> {
+    const user = accountUser.value
+    if (!user) throw new HttpAuthError()
+    assertValidMasterPassword(input.newPassword)
+
+    const currentDerived = await deriveAccountKeys(input.currentPassword, user.kdfSalt, user.kdfIterations)
+    const newDerived = await deriveAccountKeys(
+      input.newPassword,
+      undefined,
+      input.iterations ?? LOCAL_KDF_ITERATIONS,
+    )
+
+    const privBytes = await decryptUserPrivateKey(user.encryptedPrivateKey, currentDerived.masterEncKey, user.username)
+    const vaults = await runWithToken((token) => authApi.listVaults(token))
+    const nextVaultDeks: Record<string, string> = {}
+    const nextRamDeks = new Map<string, CryptoKey>()
+    let nextEncryptedPrivateKey: string
+    try {
+      nextEncryptedPrivateKey = await encryptUserPrivateKey(privBytes, newDerived.masterEncKey, user.username)
+      for (const v of vaults) {
+        const extractableDek = await unwrapVaultDek(v.wrappedDek, currentDerived.masterEncKey, { extractable: true })
+        nextVaultDeks[v.id] = await wrapVaultDek(extractableDek, newDerived.masterEncKey)
+        nextRamDeks.set(v.id, await unwrapVaultDek(nextVaultDeks[v.id]!, newDerived.masterEncKey, { extractable: false }))
+      }
+    } finally {
+      privBytes.fill(0)
+    }
+
+    await runWithToken((token) =>
+      authApi.changePassword(token, {
+        currentAuthKey: currentDerived.authKey,
+        newAuthKey: newDerived.authKey,
+        newKdfSalt: newDerived.salt,
+        newKdfIterations: newDerived.iterations,
+        encryptedPrivateKey: nextEncryptedPrivateKey,
+        vaultDeks: nextVaultDeks,
+        revokeOtherSessions: input.revokeOtherSessions,
+      }),
+    )
+
+    masterEncKey = newDerived.masterEncKey
+    vaultDeks.clear()
+    for (const [id, dek] of nextRamDeks) vaultDeks.set(id, dek)
+    accountUser.value = {
+      ...user,
+      kdfSalt: newDerived.salt,
+      kdfIterations: newDerived.iterations,
+      encryptedPrivateKey: nextEncryptedPrivateKey,
+    }
+    accountVaults.value = vaults.map((v) => ({ ...v, wrappedDek: nextVaultDeks[v.id] ?? v.wrappedDek }))
+  }
+
+  async function recoverAccount(input: {
+    username: string
+    resetToken: string
+    recoveryKey: string
+    newPassword: string
+    deviceName?: string
+    iterations?: number
+  }): Promise<{ session: AuthSessionPayload; vaultDeks: Map<string, CryptoKey> }> {
+    const cleanUsername = normalizeUsername(input.username)
+    if (!cleanUsername) throw new Error('invalid username')
+    assertValidMasterPassword(input.newPassword)
+
+    const blob = await authApi.getRecoveryBlob(cleanUsername, input.resetToken.trim())
+    const decrypted = await decryptRecoveryBundle(blob.encryptedRecoveryBlob, input.recoveryKey)
+    const newDerived = await deriveAccountKeys(
+      input.newPassword,
+      undefined,
+      input.iterations ?? LOCAL_KDF_ITERATIONS,
+    )
+
+    const personalVault = blob.vaults.find((v) => v.kind === 'personal') ?? blob.vaults[0]
+    if (!personalVault) throw new Error('missing personal vault in recovery payload')
+
+    let nextEncryptedPrivateKey: string
+    let nextEncryptedRecoveryBlob: string
+    const nextVaultDeks: Record<string, string> = {}
+    try {
+      const extractableDek = await importVaultDekRaw(decrypted.personalVaultDekRaw, true)
+      nextEncryptedPrivateKey = await encryptUserPrivateKey(
+        decrypted.privateKeyPkcs8,
+        newDerived.masterEncKey,
+        cleanUsername,
+      )
+      nextVaultDeks[personalVault.id] = await wrapVaultDek(extractableDek, newDerived.masterEncKey)
+      nextEncryptedRecoveryBlob = await encryptRecoveryBundle(
+        { privateKeyPkcs8: decrypted.privateKeyPkcs8, personalVaultDek: extractableDek },
+        input.recoveryKey,
+      )
+    } finally {
+      decrypted.privateKeyPkcs8.fill(0)
+    }
+
+    const deviceId = await getOrCreateDeviceId()
+    const session = await authApi.recover({
+      username: cleanUsername,
+      resetToken: input.resetToken.trim(),
+      newAuthKey: newDerived.authKey,
+      newKdfSalt: newDerived.salt,
+      newKdfIterations: newDerived.iterations,
+      encryptedPrivateKey: nextEncryptedPrivateKey,
+      vaultDeks: nextVaultDeks,
+      encryptedRecoveryBlob: nextEncryptedRecoveryBlob,
+      deviceId,
+      deviceName: (input.deviceName ?? defaultDeviceName()).trim().slice(0, 120) || 'Pocketly Web',
+    })
+
+    masterEncKey = newDerived.masterEncKey
+    vaultDeks.clear()
+    for (const v of session.vaults) {
+      try {
+        vaultDeks.set(v.id, await unwrapVaultDek(v.wrappedDek, newDerived.masterEncKey, { extractable: false }))
+      } catch {
+        // I vault condivisi ri-wrappati verranno recuperati al ri-invito dal proprietario.
+      }
+    }
+    applySessionPayload(session)
+    serverAuthMode.value = 'accounts'
+    return { session, vaultDeks: new Map(vaultDeks) }
+  }
+
+  function getVaultDek(vaultId: string): CryptoKey | null {
+    return vaultDeks.get(vaultId) ?? null
+  }
+
+  function setActiveVault(vaultId: string): void {
+    if (accountVaults.value.some((v) => v.id === vaultId)) {
+      activeVaultId.value = vaultId
+    }
+  }
+
+  const listSessions = (): Promise<DeviceSessionInfo[]> => runWithToken((token) => authApi.listSessions(token))
+  const revokeSession = async (sessionId: string): Promise<void> => {
+    await runWithToken((token) => authApi.revokeSession(token, sessionId))
+    if (sessionId === accountSessionId.value) {
+      clearAccountState()
+    }
+  }
+  const listInvites = (): Promise<InviteInfo[]> => runWithToken((token) => authApi.listInvites(token))
+  const createInvite = (options?: { role?: 'admin' | 'member'; ttlHours?: number }): Promise<CreatedInvite> =>
+    runWithToken((token) => authApi.createInvite(token, options))
+  const revokeInvite = (inviteId: string): Promise<void> =>
+    runWithToken((token) => authApi.revokeInvite(token, inviteId))
+  const createPasswordReset = (targetUsername: string, ttlHours?: number): Promise<PasswordResetTokenInfo> =>
+    runWithToken((token) => authApi.createPasswordReset(token, targetUsername, ttlHours))
+
+  async function createSharedVault(name: string): Promise<VaultMembership> {
+    if (!masterEncKey) throw new HttpAuthError()
+    const extractableDek = await generateVaultDek(true)
+    const wrappedDek = await wrapVaultDek(extractableDek, masterEncKey)
+    const created = await runWithToken((token) => authApi.createVault(token, { name, kind: 'shared', wrappedDek }))
+    vaultDeks.set(created.id, await unwrapVaultDek(created.wrappedDek, masterEncKey, { extractable: false }))
+    accountVaults.value = [...accountVaults.value, created]
+    return created
+  }
+
   return {
     ready,
     locked,
@@ -520,6 +998,17 @@ export const useAuthStore = defineStore('auth', () => {
     autoLockMinutes,
     biometricEnvironment,
     canUnlockWithBiometric,
+    accountUser,
+    accountVaults,
+    activeVaultId,
+    activeVault,
+    accountSessionId,
+    serverAuthMode,
+    accountSessionExpired,
+    hasAccessToken,
+    isAuthenticated,
+    isAdmin,
+    authenticatedCall,
     init,
     startUnlockedSession,
     unlockWithPassphrase,
@@ -538,5 +1027,21 @@ export const useAuthStore = defineStore('auth', () => {
     removePin,
     enableBiometric,
     removeBiometric,
+    checkServerAuthMode,
+    refreshSession,
+    registerAccount,
+    loginAccount,
+    logoutAccount,
+    changeAccountPassword,
+    recoverAccount,
+    getVaultDek,
+    setActiveVault,
+    listSessions,
+    revokeSession,
+    listInvites,
+    createInvite,
+    revokeInvite,
+    createPasswordReset,
+    createSharedVault,
   }
 })

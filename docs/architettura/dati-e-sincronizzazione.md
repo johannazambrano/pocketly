@@ -16,7 +16,7 @@ source-files:
   - src/services/xlsx/zipWriter.ts
   - src/stores/finance.ts
   - src/stores/sync.ts
-verified: 2026-11-30
+verified: 2026-12-01
 ---
 
 # Architettura Dati e Sincronizzazione
@@ -74,15 +74,19 @@ La sincronizzazione di Pocketly è **Zero-Knowledge**: il server non ha modo di 
    ```
    Il payload JSON di `FinanceData` viene codificato in UTF-8 e cifrato con AES-GCM 256-bit usando un IV (vettore di inizializzazione) casuale generato per ciascuna trasmissione e Additional Authenticated Data (`AAD = "pocketly-encrypted-backup:1"`).
 
+3. **Envelope Encryption (`EncryptedBackupV2` con `vaultDEK`):**
+   Nella sincronizzazione per account (`/api/vaults/{vaultId}/sync`), il payload usa `EncryptedBackupV2` (`version: 2`) cifrato con la `vaultDEK` dell'archivio (`encryptWithVaultDek` / `decryptWithVaultDek`), con `AAD = "pocketly-vault:<vaultId>:v2"`, `keyVersion` e compressione `gzip` opzionale tramite `CompressionStream` (con fallback automatico se non disponibile). I backup manuali v1 (`MIN_PASSWORD_LENGTH = 8`) restano pienamente compatibili.
+
 ---
 
 ## 3. Protocollo di Sincronizzazione
 
-Il client comunica con il backend tramite due endpoint REST sotto `/api/sync`:
-- `GET /api/sync`: restituisce il payload cifrato attuale e l'header HTTP `ETag` contenente la versione (`version: number`). Supporta `If-None-Match` restituendo `304 Not Modified` se il server non è cambiato.
-- `PUT /api/sync`: invia il nuovo payload cifrato inviando nel corpo JSON `{"baseVersion": n, "payload": {...}}`. Se nel frattempo un altro client ha scritto sul server (versione remota > baseVersion), il server rifiuta la richiesta con `409 Conflict`.
+Il client comunica con il backend tramite `/api/vaults/{vaultId}/sync` (`createVaultSyncApi`, autenticazione Bearer tramite `createAuthenticatedHttpClient` con refresh trasparente su `401`) oppure, in fase transitoria legacy, tramite `/api/sync`:
+- `GET`: restituisce il payload cifrato attuale e l'header HTTP `ETag` contenente la versione (`version: number`). Supporta `If-None-Match` restituendo `304 Not Modified` se il server non è cambiato.
+- `PUT`: invia il nuovo payload cifrato con `{"baseVersion": n, "payload": {...}}`. Se nel frattempo un altro client ha scritto sul server (versione remota > baseVersion), il server rifiuta la richiesta con `409 Conflict`.
+- Quando il server è in modalità `accounts`, gli endpoint legacy rispondono `410 Gone` (`HttpGoneError` → `problem: 'legacyRetired'`); in modalità account un `401`/`403` irrecuperabile imposta `problem: 'sessionExpired'`.
 
-Le chiamate passano dal trasporto comune [`src/services/http.ts`](../../src/services/http.ts) (`createHttpClient`), condiviso con le notifiche: 15 secondi al massimo, niente cache del browser, `401` → `HttpAuthError`, `429` → `HttpBlockedError`, rete assente o risposta inattesa → `HttpUnreachableError`. `stores/sync.ts` traduce questi errori nei messaggi della pagina.
+Le chiamate passano dal trasporto comune [`src/services/http.ts`](../../src/services/http.ts) (`createHttpClient` / `createAuthenticatedHttpClient`): 15 secondi al massimo, niente cache del browser, comportamento offline-first (`navigator.onLine === false` evita chiamate di rete e refresh), `401` → `HttpAuthError`, `403` → `HttpForbiddenError`, `410` → `HttpGoneError`, `429` → `HttpBlockedError`, rete assente o risposta inattesa → `HttpUnreachableError`. `stores/sync.ts` salva `'sync-config'` come `LegacySyncConfigData` o `AccountSyncConfigData` (cifrato at-rest quando il blocco locale è attivo).
 
 ### Fasi della Sincronizzazione (`src/services/sync/engine.ts`)
 

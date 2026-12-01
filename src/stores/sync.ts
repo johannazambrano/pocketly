@@ -1,27 +1,33 @@
 import { del, get, set } from 'idb-keyval'
 import { defineStore } from 'pinia'
 import { computed, ref, watch, type WatchStopHandle } from 'vue'
+import type { AuthMode } from '@/services/auth/api'
 import { CryptoUnavailableError, isCryptoAvailable, WrongPasswordError, type DerivedKey } from '@/services/backupCrypto'
-import { HttpAuthError, HttpBlockedError, HttpUnreachableError } from '@/services/http'
+import { HttpAuthError, HttpBlockedError, HttpForbiddenError, HttpGoneError, HttpUnreachableError } from '@/services/http'
 import {
   decryptSyncConfig,
   encryptSyncConfig,
   getLocalVaultKey,
+  isAccountSyncConfig,
   isEncryptedSyncConfigRecord,
   SYNC_CONFIG_KEY,
   type SyncConfigData,
 } from '@/services/localVault'
-import { createSyncApi, isSyncServerAvailable } from '@/services/sync/api'
+import { createSyncApi, createVaultSyncApi, getSyncServerInfo } from '@/services/sync/api'
 import {
   prepareConnection,
+  prepareVaultConnection,
   SyncBusyError,
   SyncConflictError,
   syncOnce,
   useDeviceData,
   useServerData,
+  useVaultDeviceData,
   type ConnectResult,
   type SyncState,
+  type VaultConnectResult,
 } from '@/services/sync/engine'
+import { useAuthStore } from '@/stores/auth'
 import { useFinanceStore } from '@/stores/finance'
 import { NewerFormatError } from '@/services/migration'
 import type { FinanceData } from '@/types/models'
@@ -46,6 +52,8 @@ export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error'
 export type SyncProblem =
   | 'serverKey'
   | 'password'
+  | 'sessionExpired'
+  | 'legacyRetired'
   | 'blocked'
   | 'offline'
   | 'crypto'
@@ -53,8 +61,10 @@ export type SyncProblem =
   | 'outdated'
   | 'unknown'
 
-function problemOf(e: unknown): SyncProblem {
-  if (e instanceof HttpAuthError) return 'serverKey'
+function problemOf(e: unknown, accountMode = false): SyncProblem {
+  if (e instanceof HttpGoneError) return 'legacyRetired'
+  if (e instanceof HttpForbiddenError) return 'sessionExpired'
+  if (e instanceof HttpAuthError) return accountMode ? 'sessionExpired' : 'serverKey'
   if (e instanceof WrongPasswordError) return 'password'
   if (e instanceof HttpBlockedError) return 'blocked'
   if (e instanceof HttpUnreachableError || e instanceof SyncBusyError) return 'offline'
@@ -65,19 +75,32 @@ function problemOf(e: unknown): SyncProblem {
   return 'unknown'
 }
 
+type PendingSyncChoice =
+  | { mode: 'legacy'; serverKey: string; result: ConnectResult & { remote: FinanceData } }
+  | {
+      mode: 'account'
+      vaultId: string
+      keyVersion: number
+      vaultDek: CryptoKey
+      result: VaultConnectResult & { remote: FinanceData }
+    }
+
 export const useSyncStore = defineStore('sync', () => {
   const finance = useFinanceStore()
 
   /** Il server di sincronizzazione risponde? `null` finché non si sa (su Vercel non c'è). */
   const available = ref<boolean | null>(null)
+  const authMode = ref<AuthMode | null>(null)
   const cryptoAvailable = isCryptoAvailable()
   const config = ref<SyncConfig | null>(null)
   const status = ref<SyncStatus>('idle')
   const problem = ref<SyncProblem | null>(null)
   /** Collegamento in attesa della scelta tra i dati del server e quelli del dispositivo. */
-  const pendingChoice = ref<{ serverKey: string; result: ConnectResult & { remote: FinanceData } } | null>(null)
+  const pendingChoice = ref<PendingSyncChoice | null>(null)
 
   const enabled = computed(() => !!config.value)
+  const isAccountMode = computed(() => isAccountSyncConfig(config.value))
+  const activeVaultId = computed(() => (isAccountSyncConfig(config.value) ? config.value.vaultId : null))
   const lastSyncedAt = computed(() => config.value?.state.lastSyncedAt ?? null)
 
   async function saveConfig(next: SyncConfig | null) {
@@ -124,16 +147,33 @@ export const useSyncStore = defineStore('sync', () => {
       return
     }
     status.value = 'syncing'
+    const accountCfg = isAccountSyncConfig(cfg)
     try {
-      const state = await syncOnce({
-        api: createSyncApi(cfg.serverKey),
-        key: cfg.key,
-        state: cfg.state,
-        getLocal: () => finance.data,
-        setLocal: (data) => {
-          if (config.value === cfg) void finance.applySynced(data)
-        },
-      })
+      const state = accountCfg
+        ? await syncOnce({
+            api: createVaultSyncApi(cfg.vaultId, useAuthStore().authenticatedCall),
+            cipher: {
+              kind: 'vault',
+              vaultId: cfg.vaultId,
+              vaultDek: cfg.vaultDek,
+              keyVersion: cfg.keyVersion,
+              compress: true,
+            },
+            state: cfg.state,
+            getLocal: () => finance.data,
+            setLocal: (data) => {
+              if (config.value === cfg) void finance.applySynced(data)
+            },
+          })
+        : await syncOnce({
+            api: createSyncApi(cfg.serverKey),
+            key: cfg.key,
+            state: cfg.state,
+            getLocal: () => finance.data,
+            setLocal: (data) => {
+              if (config.value === cfg) void finance.applySynced(data)
+            },
+          })
       // Nel frattempo la sincronizzazione potrebbe essere stata disattivata o messa in pausa dal blocco.
       if (config.value !== cfg) return
       await saveConfig({ ...cfg, state })
@@ -141,7 +181,7 @@ export const useSyncStore = defineStore('sync', () => {
       problem.value = null
     } catch (e) {
       if (config.value !== cfg) return
-      const p = problemOf(e)
+      const p = problemOf(e, accountCfg)
       if (p === 'unknown') console.error('Sincronizzazione non riuscita', e)
       problem.value = p
       status.value = p === 'offline' ? 'offline' : 'error'
@@ -236,7 +276,9 @@ export const useSyncStore = defineStore('sync', () => {
     } catch {
       config.value = null
     }
-    available.value = await isSyncServerAvailable()
+    const info = await getSyncServerInfo()
+    available.value = info.available
+    authMode.value = info.available ? info.authMode : null
     if (config.value && available.value) {
       startTriggers()
       await syncNow()
@@ -246,15 +288,22 @@ export const useSyncStore = defineStore('sync', () => {
   // --- collegamento e scollegamento ------------------------------------------
 
   async function finishConnect(serverKey: string, key: DerivedKey, state: SyncState) {
-    await saveConfig({ serverKey, key, state })
+    await saveConfig({ mode: 'legacy', serverKey, key, state })
+    status.value = 'synced'
+    problem.value = null
+    startTriggers()
+  }
+
+  async function finishAccountConnect(vaultId: string, vaultDek: CryptoKey, keyVersion: number, state: SyncState) {
+    await saveConfig({ mode: 'account', vaultId, keyVersion, vaultDek, state })
     status.value = 'synced'
     problem.value = null
     startTriggers()
   }
 
   /**
-   * Collega questo dispositivo. Restituisce `choose` se ci sono dati da tutte e due le parti:
-   * in quel caso l'utente deve scegliere con `choose()`.
+   * Collega questo dispositivo (modalità legacy con `serverKey` + password).
+   * Restituisce `choose` se ci sono dati da tutte e due le parti.
    */
   async function connect(serverKey: string, password: string): Promise<'done' | 'choose'> {
     problem.value = null
@@ -262,7 +311,7 @@ export const useSyncStore = defineStore('sync', () => {
     const api = createSyncApi(serverKey)
     const result = await prepareConnection(api, password, finance.data)
     if (result.kind === 'choose') {
-      pendingChoice.value = { serverKey, result }
+      pendingChoice.value = { mode: 'legacy', serverKey, result }
       return 'choose'
     }
     if (result.kind === 'server') {
@@ -274,10 +323,59 @@ export const useSyncStore = defineStore('sync', () => {
     return 'done'
   }
 
+  /**
+   * Collega questo dispositivo al vault cifrato dell'account autenticato (`vaultId` + `vaultDEK`).
+   */
+  async function connectAccountVault(
+    vaultId: string,
+    vaultDek: CryptoKey,
+    keyVersion = 1,
+  ): Promise<'done' | 'choose'> {
+    problem.value = null
+    if (!cryptoAvailable) throw new CryptoUnavailableError()
+    const api = createVaultSyncApi(vaultId, useAuthStore().authenticatedCall)
+    const cipher = { kind: 'vault' as const, vaultId, vaultDek, keyVersion, compress: true }
+    const result = await prepareVaultConnection(api, cipher, finance.data)
+    if (result.kind === 'choose') {
+      pendingChoice.value = { mode: 'account', vaultId, keyVersion, vaultDek, result }
+      return 'choose'
+    }
+    if (result.kind === 'server') {
+      await finance.applySynced(result.remote)
+      await finishAccountConnect(vaultId, vaultDek, keyVersion, useServerData(result))
+    } else {
+      await finishAccountConnect(
+        vaultId,
+        vaultDek,
+        keyVersion,
+        await useVaultDeviceData(api, cipher, result.version, finance.data),
+      )
+    }
+    return 'done'
+  }
+
   /** Scelta dopo un collegamento con dati da tutte e due le parti: la fonte scelta sovrascrive l'altra. */
   async function choose(source: 'server' | 'device') {
     const pending = pendingChoice.value
     if (!pending) return
+    if (pending.mode === 'account') {
+      const { vaultId, keyVersion, vaultDek, result } = pending
+      if (source === 'server') {
+        await finance.applySynced(result.remote)
+        await finishAccountConnect(vaultId, vaultDek, keyVersion, useServerData(result))
+      } else {
+        const api = createVaultSyncApi(vaultId, useAuthStore().authenticatedCall)
+        const cipher = { kind: 'vault' as const, vaultId, vaultDek, keyVersion, compress: true }
+        await finishAccountConnect(
+          vaultId,
+          vaultDek,
+          keyVersion,
+          await useVaultDeviceData(api, cipher, result.version, finance.data),
+        )
+      }
+      pendingChoice.value = null
+      return
+    }
     const { serverKey, result } = pending
     if (source === 'server') {
       await finance.applySynced(result.remote)
@@ -303,20 +401,24 @@ export const useSyncStore = defineStore('sync', () => {
 
   return {
     available,
+    authMode,
     cryptoAvailable,
     enabled,
+    isAccountMode,
+    activeVaultId,
     status,
     problem,
     lastSyncedAt,
     pendingChoice,
-    serverKey: computed(() => config.value?.serverKey ?? ''),
+    serverKey: computed(() => (config.value && !isAccountSyncConfig(config.value) ? config.value.serverKey : '')),
     init,
     pauseForLock,
     syncNow,
     connect,
+    connectAccountVault,
     choose,
     cancelChoice,
     disconnect,
-    problemOf,
+    problemOf: (e: unknown) => problemOf(e, isAccountMode.value),
   }
 })

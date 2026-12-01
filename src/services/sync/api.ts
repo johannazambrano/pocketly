@@ -1,30 +1,41 @@
 /** Chiamate al server di sincronizzazione (`server/main.py`) attraverso il trasporto comune `services/http.ts`. */
-import type { EncryptedBackup } from '@/services/backupCrypto'
-import { createHttpClient, HttpUnreachableError } from '@/services/http'
+import type { AuthMode, ServerHealthInfo } from '@/services/auth/api'
+import type { EncryptedSyncPayload } from '@/services/backupCrypto'
+import { createHttpClient, HttpForbiddenError, HttpGoneError, HttpUnreachableError, type HttpCall } from '@/services/http'
 
 const call = createHttpClient({ baseUrl: '/api' })
 
-export type PullResult = { changed: false } | { changed: true; version: number; payload: EncryptedBackup | null }
+export type PullResult = { changed: false } | { changed: true; version: number; payload: EncryptedSyncPayload | null }
 export type PushResult = { saved: true; version: number } | { saved: false; version: number }
 
 export interface SyncApi {
   pull(knownVersion: number | null): Promise<PullResult>
-  push(baseVersion: number, payload: EncryptedBackup): Promise<PushResult>
+  push(baseVersion: number, payload: EncryptedSyncPayload): Promise<PushResult>
 }
 
 /**
  * Il server c'è? Su Vercel /api/health restituisce la pagina dell'app (stato 200), quindi si controlla
  * il contenuto e non solo lo stato.
  */
-export async function isSyncServerAvailable(): Promise<boolean> {
+export async function getSyncServerInfo(): Promise<ServerHealthInfo> {
   try {
     const res = await call('/health', { method: 'GET' })
-    if (!res.ok) return false
-    const body = (await res.json()) as { service?: unknown }
-    return body.service === 'pocketly-sync'
+    if (!res.ok) return { available: false, api: 0, authMode: 'legacy' }
+    const body = (await res.json()) as { service?: unknown; api?: unknown; authMode?: unknown }
+    if (body.service !== 'pocketly-sync') return { available: false, api: 0, authMode: 'legacy' }
+    const authMode: AuthMode = body.authMode === 'accounts' ? 'accounts' : 'legacy'
+    return {
+      available: true,
+      api: typeof body.api === 'number' ? body.api : 1,
+      authMode,
+    }
   } catch {
-    return false
+    return { available: false, api: 0, authMode: 'legacy' }
   }
+}
+
+export async function isSyncServerAvailable(): Promise<boolean> {
+  return (await getSyncServerInfo()).available
 }
 
 export function createSyncApi(serverKey: string): SyncApi {
@@ -35,8 +46,9 @@ export function createSyncApi(serverKey: string): SyncApi {
       if (knownVersion !== null) headers['If-None-Match'] = `"${knownVersion}"`
       const res = await call('/sync', { method: 'GET', headers })
       if (res.status === 304) return { changed: false }
+      if (res.status === 410) throw new HttpGoneError('legacy sync retired')
       if (!res.ok) throw new HttpUnreachableError(`status ${res.status}`)
-      const body = (await res.json()) as { version: number; payload: EncryptedBackup | null }
+      const body = (await res.json()) as { version: number; payload: EncryptedSyncPayload | null }
       return { changed: true, version: body.version, payload: body.payload }
     },
     async push(baseVersion, payload) {
@@ -45,6 +57,36 @@ export function createSyncApi(serverKey: string): SyncApi {
         headers: { ...auth, 'Content-Type': 'application/json' },
         body: JSON.stringify({ baseVersion, payload }),
       })
+      if (res.status === 410) throw new HttpGoneError('legacy sync retired')
+      if (res.status !== 200 && res.status !== 409) throw new HttpUnreachableError(`status ${res.status}`)
+      const body = (await res.json()) as { version: number }
+      return { saved: res.status === 200, version: body.version }
+    },
+  }
+}
+
+export function createVaultSyncApi(vaultId: string, authCall: HttpCall): SyncApi {
+  const basePath = `/vaults/${encodeURIComponent(vaultId)}/sync`
+  return {
+    async pull(knownVersion) {
+      const headers: Record<string, string> = {}
+      if (knownVersion !== null) headers['If-None-Match'] = `"${knownVersion}"`
+      const res = await authCall(basePath, { method: 'GET', headers })
+      if (res.status === 304) return { changed: false }
+      if (res.status === 403) throw new HttpForbiddenError('vault access denied')
+      if (res.status === 410) throw new HttpGoneError('endpoint retired')
+      if (!res.ok) throw new HttpUnreachableError(`status ${res.status}`)
+      const body = (await res.json()) as { version: number; payload: EncryptedSyncPayload | null }
+      return { changed: true, version: body.version, payload: body.payload }
+    },
+    async push(baseVersion, payload) {
+      const res = await authCall(basePath, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ baseVersion, payload }),
+      })
+      if (res.status === 403) throw new HttpForbiddenError('vault access denied')
+      if (res.status === 410) throw new HttpGoneError('endpoint retired')
       if (res.status !== 200 && res.status !== 409) throw new HttpUnreachableError(`status ${res.status}`)
       const body = (await res.json()) as { version: number }
       return { saved: res.status === 200, version: body.version }

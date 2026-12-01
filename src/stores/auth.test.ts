@@ -6,6 +6,7 @@ import {
   MAX_PIN_ATTEMPTS,
   MIN_KDF_ITERATIONS,
   randomBytes,
+  WeakMasterPasswordError,
   WebAuthnPrfUnavailableError,
 } from '@/services/authCrypto'
 import { deriveBackupKey } from '@/services/backupCrypto'
@@ -43,7 +44,12 @@ vi.mock('idb-keyval', () => ({
 
 vi.mock('@/services/sync/api', () => ({
   isSyncServerAvailable: vi.fn(async () => false),
+  getSyncServerInfo: vi.fn(async () => ({ available: false, api: 0, authMode: 'legacy' })),
   createSyncApi: vi.fn(() => ({
+    pull: vi.fn(async () => ({ changed: false })),
+    push: vi.fn(async () => ({ saved: true, version: 1 })),
+  })),
+  createVaultSyncApi: vi.fn(() => ({
     pull: vi.fn(async () => ({ changed: false })),
     push: vi.fn(async () => ({ saved: true, version: 1 })),
   })),
@@ -437,5 +443,307 @@ describe('useAuthStore — blocco locale, sblocco, auto-lock e coda navigazione'
     expect(getLocalVaultKey()).toBeNull()
     expect(idbStore.has(AUTH_LOCAL_CONFIG_KEY)).toBe(false)
     expect(isEncryptedLocalRecord(idbStore.get(FINANCE_DATA_KEY))).toBe(false)
+  })
+})
+
+describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e sessioni', () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    setActivePinia(createPinia())
+    idbStore.clear()
+    vi.stubGlobal('document', { ...createEmitter(), visibilityState: 'visible' })
+    vi.stubGlobal('window', createEmitter())
+  })
+
+  afterEach(() => {
+    useAuthStore().dispose()
+    useFinanceStore().dispose()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  function createFakeBackend() {
+    let savedUser: {
+      id: string
+      username: string
+      role: 'admin' | 'member'
+      kdfSalt: string
+      kdfIterations: number
+      authKey: string
+      publicKey: string
+      encryptedPrivateKey: string
+      encryptedRecoveryBlob: string
+    } | null = null
+    let savedVaults: Array<{
+      id: string
+      kind: 'personal' | 'shared'
+      name: string
+      keyVersion: number
+      role: 'owner' | 'editor'
+      wrappedDek: string
+    }> = []
+    let refreshCount = 0
+    let refreshUnauthorized = false
+    let syncVersion = 4
+    const syncCiphertext = 'unchanged-history-ciphertext'
+
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {}
+      if (url === '/api/health') {
+        return json({ service: 'pocketly-sync', api: 2, authMode: 'accounts' })
+      }
+      if (url === '/api/auth/register') {
+        savedUser = {
+          id: 'user-1',
+          username: body.username,
+          role: 'admin',
+          kdfSalt: body.kdfSalt,
+          kdfIterations: body.kdfIterations,
+          authKey: body.authKey,
+          publicKey: body.publicKey,
+          encryptedPrivateKey: body.encryptedPrivateKey,
+          encryptedRecoveryBlob: body.encryptedRecoveryBlob,
+        }
+        savedVaults = [
+          {
+            id: 'vault-personal-1',
+            kind: 'personal',
+            name: body.vaultName || 'Personale',
+            keyVersion: 1,
+            role: 'owner',
+            wrappedDek: body.wrappedDek,
+          },
+        ]
+        return json(
+          {
+            accessToken: 'tok-initial',
+            expiresIn: 900,
+            sessionId: 'sess-1',
+            user: {
+              id: savedUser.id,
+              username: savedUser.username,
+              role: savedUser.role,
+              kdfSalt: savedUser.kdfSalt,
+              kdfIterations: savedUser.kdfIterations,
+              publicKey: savedUser.publicKey,
+              encryptedPrivateKey: savedUser.encryptedPrivateKey,
+            },
+            vaults: savedVaults,
+          },
+          201,
+        )
+      }
+      if (url === '/api/auth/params') {
+        if (!savedUser) return json({ error: 'unexpected' }, 404)
+        return json({ kdf: 'PBKDF2-SHA256', iterations: savedUser.kdfIterations, salt: savedUser.kdfSalt })
+      }
+      if (url === '/api/auth/login') {
+        if (!savedUser || body.authKey !== savedUser.authKey) return json({ error: 'invalid credentials' }, 401)
+        return json({
+          accessToken: 'tok-login',
+          expiresIn: 900,
+          sessionId: 'sess-2',
+          user: {
+            id: savedUser.id,
+            username: savedUser.username,
+            role: savedUser.role,
+            kdfSalt: savedUser.kdfSalt,
+            kdfIterations: savedUser.kdfIterations,
+            publicKey: savedUser.publicKey,
+            encryptedPrivateKey: savedUser.encryptedPrivateKey,
+          },
+          vaults: savedVaults,
+        })
+      }
+      if (url === '/api/auth/refresh') {
+        refreshCount++
+        if (refreshUnauthorized || !savedUser) return json({ error: 'revoked' }, 401)
+        return json({
+          accessToken: `tok-refresh-${refreshCount}`,
+          expiresIn: 900,
+          sessionId: 'sess-2',
+          user: {
+            id: savedUser.id,
+            username: savedUser.username,
+            role: savedUser.role,
+            kdfSalt: savedUser.kdfSalt,
+            kdfIterations: savedUser.kdfIterations,
+            publicKey: savedUser.publicKey,
+            encryptedPrivateKey: savedUser.encryptedPrivateKey,
+          },
+          vaults: savedVaults,
+        })
+      }
+      if (url === '/api/vaults') {
+        return json({ vaults: savedVaults })
+      }
+      if (url === '/api/auth/change-password') {
+        if (!savedUser || body.currentAuthKey !== savedUser.authKey) return json({ error: 'wrong password' }, 401)
+        savedUser.authKey = body.newAuthKey
+        savedUser.kdfSalt = body.newKdfSalt
+        savedUser.kdfIterations = body.newKdfIterations
+        savedUser.encryptedPrivateKey = body.encryptedPrivateKey
+        savedVaults = savedVaults.map((v) => ({ ...v, wrappedDek: body.vaultDeks[v.id] ?? v.wrappedDek }))
+        return json({ ok: true })
+      }
+      if (url === '/api/auth/recover/blob') {
+        if (!savedUser) return json({ error: 'not found' }, 404)
+        return json({
+          encryptedRecoveryBlob: savedUser.encryptedRecoveryBlob,
+          vaults: savedVaults.map(({ id, kind, name, keyVersion }) => ({ id, kind, name, keyVersion })),
+        })
+      }
+      if (url === '/api/auth/recover') {
+        if (!savedUser) return json({ error: 'not found' }, 404)
+        savedUser.authKey = body.newAuthKey
+        savedUser.kdfSalt = body.newKdfSalt
+        savedUser.kdfIterations = body.newKdfIterations
+        savedUser.encryptedPrivateKey = body.encryptedPrivateKey
+        savedVaults = savedVaults.map((v) => ({ ...v, wrappedDek: body.vaultDeks[v.id] ?? v.wrappedDek }))
+        return json({
+          accessToken: 'tok-recovered',
+          expiresIn: 900,
+          sessionId: 'sess-3',
+          user: {
+            id: savedUser.id,
+            username: savedUser.username,
+            role: savedUser.role,
+            kdfSalt: savedUser.kdfSalt,
+            kdfIterations: savedUser.kdfIterations,
+            publicKey: savedUser.publicKey,
+            encryptedPrivateKey: savedUser.encryptedPrivateKey,
+          },
+          vaults: savedVaults,
+        })
+      }
+      if (url === '/api/auth/logout') return json({ ok: true })
+      throw new Error(`unexpected ${url}`)
+    })
+
+    return {
+      fetchMock,
+      getSavedUser: () => savedUser,
+      getRefreshCount: () => refreshCount,
+      setRefreshUnauthorized: (v: boolean) => {
+        refreshUnauthorized = v
+      },
+      getSyncSnapshot: () => ({ syncVersion, syncCiphertext }),
+    }
+  }
+
+  it('registrazione, login, cambio Master Password senza ricifratura storico e recovery key round-trip', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const auth = useAuthStore()
+
+    // Password debole rifiutata prima di qualsiasi chiamata di rete
+    await expect(
+      auth.registerAccount({
+        inviteCode: 'inv-1',
+        username: 'jonny',
+        masterPassword: 'password123',
+        iterations: FAST_ITERATIONS,
+      }),
+    ).rejects.toBeInstanceOf(WeakMasterPasswordError)
+
+    const reg = await auth.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'Jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    expect(reg.recoveryKey.startsWith('PKLY-')).toBe(true)
+    expect(auth.isAuthenticated).toBe(true)
+    expect(auth.hasAccessToken).toBe(true)
+    expect(auth.getVaultDek('vault-personal-1')?.extractable).toBe(false)
+    // Nessun accessToken o Recovery Key salvati su IndexedDB
+    for (const val of idbStore.values()) {
+      expect(JSON.stringify(val)).not.toContain('tok-initial')
+      expect(JSON.stringify(val)).not.toContain(reg.recoveryKey)
+    }
+
+    const oldSalt = backend.getSavedUser()!.kdfSalt
+    const syncBefore = backend.getSyncSnapshot()
+
+    // Cambio Master Password: nuovo sale, nuovi wrapper, storico sync intatto
+    await auth.changeAccountPassword({
+      currentPassword: 'Casa-Fiori-92!',
+      newPassword: 'Nuova-Chiave-99!',
+      iterations: FAST_ITERATIONS,
+    })
+    expect(backend.getSavedUser()!.kdfSalt).not.toBe(oldSalt)
+    expect(backend.getSyncSnapshot()).toEqual(syncBefore)
+
+    await auth.logoutAccount()
+    expect(auth.isAuthenticated).toBe(false)
+    expect(auth.hasAccessToken).toBe(false)
+    expect(auth.getVaultDek('vault-personal-1')).toBeNull()
+
+    // Login con la nuova password
+    await auth.loginAccount({ username: 'jonny', masterPassword: 'Nuova-Chiave-99!' })
+    expect(auth.isAuthenticated).toBe(true)
+    expect(auth.getVaultDek('vault-personal-1')).not.toBeNull()
+
+    // Recupero account con Recovery Key e nuova password
+    await auth.logoutAccount()
+    await auth.recoverAccount({
+      username: 'jonny',
+      resetToken: 'reset-tok-1',
+      recoveryKey: reg.recoveryKey,
+      newPassword: 'Terza-Chiave-77!',
+      iterations: FAST_ITERATIONS,
+    })
+    expect(auth.isAuthenticated).toBe(true)
+    expect(auth.getVaultDek('vault-personal-1')).not.toBeNull()
+  })
+
+  it('refreshSession è single-flight, silenzioso offline e azzera accessToken su lock()', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const auth = useAuthStore()
+    await auth.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+
+    // Refresh concorrenti -> una sola chiamata HTTP
+    const [t1, t2] = await Promise.all([auth.refreshSession(), auth.refreshSession()])
+    expect(t1).toBe('tok-refresh-1')
+    expect(t2).toBe('tok-refresh-1')
+    expect(backend.getRefreshCount()).toBe(1)
+
+    // Offline -> nessuna chiamata fetch, sessionExpired resta false
+    vi.stubGlobal('navigator', { onLine: false })
+    expect(await auth.refreshSession()).toBeNull()
+    expect(backend.getRefreshCount()).toBe(1)
+    expect(auth.accountSessionExpired).toBe(false)
+
+    // Online con 401 -> accountSessionExpired = true
+    vi.stubGlobal('navigator', { onLine: true })
+    backend.setRefreshUnauthorized(true)
+    expect(await auth.refreshSession()).toBeNull()
+    expect(auth.accountSessionExpired).toBe(true)
+    expect(auth.hasAccessToken).toBe(false)
+
+    // lock() locale azzera segreti account in RAM
+    await auth.init()
+    await auth.startUnlockedSession('it')
+    await auth.enableLocalLock({
+      passphrase: 'passphrase-sicura-1',
+      autoLockMinutes: null,
+      iterations: FAST_ITERATIONS,
+    })
+    backend.setRefreshUnauthorized(false)
+    await auth.refreshSession()
+    expect(auth.hasAccessToken).toBe(true)
+    await auth.lock()
+    expect(auth.hasAccessToken).toBe(false)
+    expect(auth.getVaultDek('vault-personal-1')).toBeNull()
   })
 })

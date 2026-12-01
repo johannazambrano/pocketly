@@ -30,17 +30,43 @@ export interface EncryptedLocalRecord {
   data: string
 }
 
-export interface SyncConfigData {
+export interface LegacySyncConfigData {
+  mode?: 'legacy'
   serverKey: string
   key: DerivedKey
   state: SyncState
 }
 
-export interface EncryptedSyncConfigRecord {
+export interface AccountSyncConfigData {
+  mode: 'account'
+  vaultId: string
+  keyVersion: number
+  vaultDek: CryptoKey
+  state: SyncState
+}
+
+export type SyncConfigData = LegacySyncConfigData | AccountSyncConfigData
+
+export interface LegacyEncryptedSyncConfigRecord {
   format: typeof LOCAL_SYNC_CONFIG_FORMAT
   version: 1
+  mode?: 'legacy'
   key: DerivedKey
   encrypted: EncryptedLocalRecord
+}
+
+export interface AccountEncryptedSyncConfigRecord {
+  format: typeof LOCAL_SYNC_CONFIG_FORMAT
+  version: 1
+  mode: 'account'
+  vaultDek: CryptoKey
+  encrypted: EncryptedLocalRecord
+}
+
+export type EncryptedSyncConfigRecord = LegacyEncryptedSyncConfigRecord | AccountEncryptedSyncConfigRecord
+
+export function isAccountSyncConfig(cfg: SyncConfigData | null | undefined): cfg is AccountSyncConfigData {
+  return !!cfg && cfg.mode === 'account'
 }
 
 export class LocalVaultLockedError extends Error {
@@ -183,6 +209,21 @@ export async function encryptSyncConfig(
   config: SyncConfigData,
   localKey: CryptoKey,
 ): Promise<EncryptedSyncConfigRecord> {
+  if (isAccountSyncConfig(config)) {
+    const sensitive = {
+      mode: 'account' as const,
+      vaultId: config.vaultId,
+      keyVersion: config.keyVersion,
+      state: clonePlain(config.state),
+    }
+    return {
+      format: LOCAL_SYNC_CONFIG_FORMAT,
+      version: 1,
+      mode: 'account',
+      vaultDek: config.vaultDek,
+      encrypted: await encryptLocalJson(sensitive, localKey, LOCAL_VAULT_AAD.syncConfig),
+    }
+  }
   const sensitive = {
     serverKey: config.serverKey,
     state: clonePlain(config.state),
@@ -199,16 +240,34 @@ export async function decryptSyncConfig(
   record: EncryptedSyncConfigRecord,
   localKey: CryptoKey,
 ): Promise<SyncConfigData> {
-  if (
-    !isEncryptedSyncConfigRecord(record) ||
-    record.version !== 1 ||
-    !isObj(record.key) ||
-    !isEncryptedLocalRecord(record.encrypted)
-  ) {
+  if (!isEncryptedSyncConfigRecord(record) || record.version !== 1 || !isEncryptedLocalRecord(record.encrypted)) {
     throw new LocalVaultFormatError('invalid encrypted sync config record')
   }
   const decrypted = await decryptLocalJson<unknown>(record.encrypted, localKey, LOCAL_VAULT_AAD.syncConfig)
-  if (!isObj(decrypted) || typeof decrypted.serverKey !== 'string' || !isObj(decrypted.state)) {
+  if (!isObj(decrypted) || !isObj(decrypted.state)) {
+    throw new LocalVaultFormatError('invalid decrypted sync config payload')
+  }
+
+  if (record.mode === 'account') {
+    if (
+      typeof decrypted.vaultId !== 'string' ||
+      !decrypted.vaultId ||
+      typeof decrypted.keyVersion !== 'number' ||
+      typeof record.vaultDek !== 'object' ||
+      record.vaultDek === null
+    ) {
+      throw new LocalVaultFormatError('invalid decrypted account sync config payload')
+    }
+    return {
+      mode: 'account',
+      vaultId: decrypted.vaultId,
+      keyVersion: decrypted.keyVersion,
+      vaultDek: record.vaultDek,
+      state: decrypted.state as unknown as SyncState,
+    }
+  }
+
+  if (!isObj(record.key) || typeof decrypted.serverKey !== 'string') {
     throw new LocalVaultFormatError('invalid decrypted sync config payload')
   }
   return {
@@ -221,7 +280,16 @@ export async function decryptSyncConfig(
 // --- Migrazioni atomiche chiaro <-> cifrato --------------------------------
 
 function isPlainSyncConfig(raw: unknown): raw is SyncConfigData {
-  return isObj(raw) && typeof raw.serverKey === 'string' && isObj(raw.key) && isObj(raw.state)
+  if (!isObj(raw) || !isObj(raw.state)) return false
+  if (raw.mode === 'account') {
+    return (
+      typeof raw.vaultId === 'string' &&
+      typeof raw.keyVersion === 'number' &&
+      typeof raw.vaultDek === 'object' &&
+      raw.vaultDek !== null
+    )
+  }
+  return typeof raw.serverKey === 'string' && isObj(raw.key)
 }
 
 export async function migrateLocalStorageToEncrypted(

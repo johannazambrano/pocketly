@@ -665,6 +665,8 @@ const en: typeof it = {
     problem: {
       serverKey: 'The server key is not correct.',
       password: 'The password does not open the data on the server. If it was changed on another device, reconnect this one with the new password.',
+      sessionExpired: 'This device’s session has expired or was revoked. Sign in again to resume syncing.',
+      legacyRetired: 'The server now uses Pocketly accounts: the old sync key is no longer active. Sign in with your account to continue.',
       blocked: 'Too many attempts with a wrong key: the server is locked for a few minutes.',
       offline: 'The server is not responding. Check that you are on your home network.',
       crypto: 'Encryption is not available at this address: HTTPS is required.',
