@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { MonthSummary, YearSummary } from './calculations'
-import { mainFigureKind, paceSoFar, periodFigures, periodRange } from './dashboard'
+import type { MonthSummary, UpcomingCharge, YearSummary } from './calculations'
+import { groupUpcomingByMonth, mainFigureKind, paceSoFar, periodFigures, periodRange } from './dashboard'
 
 const cat = [{ id: 'c', total: 1 }]
 const catToDate = [{ id: 'c', total: 2 }]
@@ -160,5 +160,41 @@ describe('paceSoFar', () => {
     expect(paceSoFar(30_000, '2026-11-15')).toBe(15_000)
     expect(paceSoFar(31_000, '2026-12-01')).toBe(1_000)
     expect(paceSoFar(10_000, '2026-02-28')).toBe(10_000)
+  })
+})
+
+describe('groupUpcomingByMonth', () => {
+  const charge = (key: string, date: string, amount: number): UpcomingCharge => ({
+    key,
+    id: key,
+    source: 'recurring',
+    name: key,
+    amount,
+    date,
+    daysLeft: 1,
+  })
+  const all = [
+    charge('a', '2026-11-20', 1_000),
+    charge('b', '2026-11-28', 2_000),
+    charge('c', '2026-12-05', 500),
+    charge('d', '2026-12-10', 700),
+  ]
+
+  it('un gruppo per mese, nell’ordine degli addebiti', () => {
+    const groups = groupUpcomingByMonth(all, all)
+    expect(groups.map((g) => [g.month, g.total, g.charges.map((c) => c.key)])).toEqual([
+      [10, 3_000, ['a', 'b']],
+      [11, 1_200, ['c', 'd']],
+    ])
+  })
+
+  it('il totale del mese conta anche le righe nascoste', () => {
+    const groups = groupUpcomingByMonth(all.slice(0, 3), all)
+    expect(groups.at(-1)).toMatchObject({ month: 11, total: 1_200 })
+    expect(groups.at(-1)!.charges.map((c) => c.key)).toEqual(['c'])
+  })
+
+  it('niente addebiti, niente gruppi', () => {
+    expect(groupUpcomingByMonth([], [])).toEqual([])
   })
 })

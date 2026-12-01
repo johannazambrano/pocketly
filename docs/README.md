@@ -63,7 +63,7 @@ docs/
 │   ├── mappa-codice.md                <-- Tabella file -> responsabilità -> test
 │   ├── modello-dati.md                <-- Tipi TS, centesimi, migrazione schemi
 │   ├── domain.md                      <-- Funzioni pure di calcolo contabile
-│   └── componenti-e-viste.md          <-- Dettaglio delle 9 viste e 40 componenti
+│   └── componenti-e-viste.md          <-- Dettaglio delle 9 viste e 41 componenti
 ├── guide/
 │   ├── aggiungere-una-vista.md        <-- Step-by-step per nuove viste
 │   ├── aggiungere-un-campo-ai-dati.md <-- Step-by-step modello + migrazione + merge

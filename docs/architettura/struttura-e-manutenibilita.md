@@ -227,7 +227,7 @@ Questa sezione raccoglie le specifiche concrete per eseguire **PKT-27** (in una 
 ### 4.4 Scomposizione `DashboardView.vue`, `BudgetView.vue` e `src/components/` (Fase 2)
 - **`DashboardView.vue`:**
   - Spostare in `src/domain/dashboard.ts` (puro e coperto da test unitari) `paceSoFar` e i builder puri del pannello saldo (`buildDashboardFigures` / `buildExplainRows`) così `DashboardView.vue` resta un coordinatore snello. **Fatto il 2026-12-01** (ramo `feature/pkt-27-fase-2`) con una divisione diversa: in `src/domain/dashboard.ts` solo i numeri, senza testi (`periodFigures`, `mainFigureKind`, `periodRange`, `paceSoFar`), con i test; le parole del riquadro (`mainPanel`, `explain`, `expensesSplit`…) in `src/composables/useDashboardPanel.ts`, perché `domain/` non usa le traduzioni. Pagina identica, verificata confrontando l'HTML della Dashboard prima e dopo su 3 piattaforme × 6 periodi.
-  - Estrarre la card «Prossimi addebiti» in `src/components/dashboard/DashboardUpcomingCard.vue` (precalcolando i totali mensili di `upcomingGroups` in un unico passaggio con `Map<number, number>`).
+  - Estrarre la card «Prossimi addebiti» in `src/components/dashboard/DashboardUpcomingCard.vue` (precalcolando i totali mensili di `upcomingGroups` in un unico passaggio con `Map<number, number>`). **Fatto il 2026-12-01**: la card include i moduli di modifica e il ritorno del focus; i gruppi con i totali in un passaggio sono `groupUpcomingByMonth` in `domain/dashboard.ts`, con i test.
   - Estrarre la gesture di navigazione in `src/composables/useHorizontalSwipe.ts`.
 - **`BudgetView.vue`:**
   - Estrarre i due pannelli in `src/components/budget/BudgetSpendingTab.vue` e `src/components/budget/SavingsGoalsTab.vue`.

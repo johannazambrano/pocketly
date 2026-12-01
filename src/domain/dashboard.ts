@@ -1,6 +1,6 @@
 import type { Cents, IsoDate } from '@/types/models'
 import { lastDayOfMonth, parseIsoDate, toIsoDate } from '@/utils/dates'
-import type { MonthSummary, TagTotal, YearSummary } from './calculations'
+import type { MonthSummary, TagTotal, UpcomingCharge, YearSummary } from './calculations'
 
 /**
  * Le cifre della Dashboard per il periodo guardato (un mese o l'anno), senza testi: `useDashboardPanel` le traduce
@@ -127,4 +127,35 @@ export function paceSoFar(average: number, today: IsoDate): number {
   const t = parseIsoDate(today)
   const days = parseIsoDate(lastDayOfMonth(t.year, t.month)).day
   return Math.round((average * t.day) / days)
+}
+
+export interface UpcomingMonthGroup {
+  /** Mese 0–11. */
+  month: number
+  /** Totale di tutti gli addebiti del mese, anche di quelli non mostrati. */
+  total: Cents
+  charges: UpcomingCharge[]
+}
+
+/**
+ * I prossimi addebiti mostrati, divisi per mese nell'ordine in cui arrivano. Il totale di ogni mese si calcola su
+ * `all` (l'elenco intero) in un solo passaggio, così conta anche le righe nascoste da «Mostra tutti».
+ */
+export function groupUpcomingByMonth(shown: UpcomingCharge[], all: UpcomingCharge[]): UpcomingMonthGroup[] {
+  const totals = new Map<number, Cents>()
+  for (const c of all) {
+    const m = parseIsoDate(c.date).month
+    totals.set(m, (totals.get(m) ?? 0) + c.amount)
+  }
+  const groups: UpcomingMonthGroup[] = []
+  for (const c of shown) {
+    const m = parseIsoDate(c.date).month
+    let g = groups.at(-1)
+    if (!g || g.month !== m) {
+      g = { month: m, total: totals.get(m) ?? 0, charges: [] }
+      groups.push(g)
+    }
+    g.charges.push(c)
+  }
+  return groups
 }
