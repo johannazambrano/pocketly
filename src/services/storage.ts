@@ -1,6 +1,15 @@
 import { get, set } from 'idb-keyval'
 import type { FinanceData } from '@/types/models'
 import { clonePlain } from '@/utils/clone'
+import {
+  decryptLocalJson,
+  encryptLocalJson,
+  FINANCE_DATA_KEY,
+  getLocalVaultKey,
+  isEncryptedLocalRecord,
+  LOCAL_VAULT_AAD,
+  LocalVaultLockedError,
+} from './localVault'
 import { parseBackup } from './migration'
 
 /**
@@ -13,7 +22,7 @@ export interface DataStore {
   save(data: FinanceData): Promise<void>
 }
 
-const DATA_KEY = 'finance-data'
+const DATA_KEY = FINANCE_DATA_KEY
 const LEGACY_LOCALSTORAGE_KEYS = ['finances_tracker_multiyr', 'finances_tracker_2026']
 
 function loadLegacy(): FinanceData | null {
@@ -36,13 +45,27 @@ export async function readStoredDataRaw(): Promise<unknown> {
 export const deviceDataStore: DataStore = {
   async load() {
     const stored = await get<unknown>(DATA_KEY)
-    if (stored) return parseBackup(stored)
+    if (stored !== undefined && stored !== null) {
+      if (isEncryptedLocalRecord(stored)) {
+        const key = getLocalVaultKey()
+        if (!key) throw new LocalVaultLockedError()
+        const plain = await decryptLocalJson<unknown>(stored, key, LOCAL_VAULT_AAD.financeData)
+        return parseBackup(plain)
+      }
+      return parseBackup(stored)
+    }
     // Se l'app è servita dallo stesso indirizzo del prototipo, recupera i suoi dati.
     return loadLegacy()
   },
   async save(data) {
     // JSON round-trip: IndexedDB non può clonare i proxy reattivi di Vue.
-    await set(DATA_KEY, clonePlain(data))
+    const plain = clonePlain(data)
+    const key = getLocalVaultKey()
+    if (key) {
+      await set(DATA_KEY, await encryptLocalJson(plain, key, LOCAL_VAULT_AAD.financeData))
+      return
+    }
+    await set(DATA_KEY, plain)
   },
 }
 

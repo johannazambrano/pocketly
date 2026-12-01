@@ -1,0 +1,304 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  AuthCryptoFormatError,
+  AuthUnlockError,
+  checkWebAuthnPrfEnvironment,
+  createWebAuthnPrfWrapper,
+  derivePbkdf2Bits,
+  evaluateWebAuthnPrf,
+  generateLocalDataKey,
+  HKDF_INFO,
+  hkdfDeriveRawBits,
+  InvalidPinError,
+  isIpHostname,
+  isValidPin,
+  LOCAL_KDF_ITERATIONS,
+  MIN_KDF_ITERATIONS,
+  PRF_SALT_BYTES,
+  randomBytes,
+  registerWebAuthnPrf,
+  SALT_BYTES,
+  toNonExtractableLocalDataKey,
+  unwrapKeyWithPassphrase,
+  unwrapKeyWithPin,
+  unwrapKeyWithPrfOutput,
+  WebAuthnPrfUnavailableError,
+  wrapKeyWithPassphrase,
+  wrapKeyWithPin,
+  wrapKeyWithPrfOutput,
+} from './authCrypto'
+
+const FAST_ITERATIONS = MIN_KDF_ITERATIONS
+
+describe('authCrypto — PBKDF2, HKDF e separazione domini', () => {
+  it('usa 600.000 iterazioni predefinite e normalizza NFC', async () => {
+    expect(LOCAL_KDF_ITERATIONS).toBe(600_000)
+    const salt = randomBytes(SALT_BYTES)
+    const a = await derivePbkdf2Bits('pérché-è-sicura', salt, FAST_ITERATIONS)
+    const b = await derivePbkdf2Bits('pérché-è-sicura', salt, FAST_ITERATIONS)
+    expect(a).toEqual(b)
+    expect(a.length).toBe(32)
+  })
+
+  it('rifiuta iterazioni e salt fuori scala', async () => {
+    const salt = randomBytes(SALT_BYTES)
+    await expect(derivePbkdf2Bits('segreto', salt, 10)).rejects.toBeInstanceOf(AuthCryptoFormatError)
+    await expect(derivePbkdf2Bits('segreto', salt, 10_000_000)).rejects.toBeInstanceOf(AuthCryptoFormatError)
+    await expect(derivePbkdf2Bits('segreto', randomBytes(8), FAST_ITERATIONS)).rejects.toBeInstanceOf(
+      AuthCryptoFormatError,
+    )
+  })
+
+  it('separa crittograficamente i domini HKDF-SHA-256 sullo stesso IKM', async () => {
+    const ikm = randomBytes(32)
+    const authBits = await hkdfDeriveRawBits(ikm, HKDF_INFO.authKey)
+    const encBits = await hkdfDeriveRawBits(ikm, HKDF_INFO.masterEncKey)
+    const wrapBits = await hkdfDeriveRawBits(ikm, HKDF_INFO.localPassphraseWrap)
+    expect(authBits).not.toEqual(encBits)
+    expect(authBits).not.toEqual(wrapBits)
+    expect(encBits).not.toEqual(wrapBits)
+  })
+})
+
+describe('authCrypto — wrap/unwrap passphrase e PIN locale', () => {
+  it('esegue il ciclo wrap/unwrap passphrase a 600.000 iterazioni di default con chiave non estraibile', async () => {
+    const dataKey = await generateLocalDataKey(true)
+    const wrapper = await wrapKeyWithPassphrase(dataKey, 'passphrase-molto-sicura-1')
+    expect(wrapper.iterations).toBe(LOCAL_KDF_ITERATIONS)
+    expect(wrapper.kdf).toBe('PBKDF2-SHA256')
+
+    const unwrapped = await unwrapKeyWithPassphrase(wrapper, 'passphrase-molto-sicura-1')
+    expect(unwrapped.extractable).toBe(false)
+
+    // Verifica che la chiave sbloccata cifri/decifri gli stessi dati della chiave originale.
+    const iv = randomBytes(12)
+    const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, dataKey, new TextEncoder().encode('ciao'))
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, unwrapped, cipher)
+    expect(new TextDecoder().decode(plain)).toBe('ciao')
+  })
+
+  it('supporta unwrap estraibile esplicito e conversione a non estraibile', async () => {
+    const dataKey = await generateLocalDataKey(true)
+    const wrapper = await wrapKeyWithPassphrase(dataKey, 'passphrase-test', { iterations: FAST_ITERATIONS })
+    const extractableKey = await unwrapKeyWithPassphrase(wrapper, 'passphrase-test', { extractable: true })
+    expect(extractableKey.extractable).toBe(true)
+
+    const nonExtractable = await toNonExtractableLocalDataKey(extractableKey)
+    expect(nonExtractable.extractable).toBe(false)
+    expect(await toNonExtractableLocalDataKey(nonExtractable)).toBe(nonExtractable)
+  })
+
+  it('rifiuta passphrase errata, wrapper alterato e formato invalido', async () => {
+    const dataKey = await generateLocalDataKey(true)
+    const wrapper = await wrapKeyWithPassphrase(dataKey, 'giusta', { iterations: FAST_ITERATIONS })
+
+    await expect(unwrapKeyWithPassphrase(wrapper, 'sbagliata')).rejects.toBeInstanceOf(AuthUnlockError)
+    await expect(unwrapKeyWithPassphrase(wrapper, '')).rejects.toBeInstanceOf(AuthUnlockError)
+
+    const tampered = { ...wrapper, wrappedKey: wrapper.wrappedKey.replace(/^./, (c) => (c === 'A' ? 'B' : 'A')) }
+    await expect(unwrapKeyWithPassphrase(tampered, 'giusta')).rejects.toBeInstanceOf(AuthUnlockError)
+
+    await expect(unwrapKeyWithPassphrase({ ...wrapper, iv: 'abc' }, 'giusta')).rejects.toBeInstanceOf(
+      AuthCryptoFormatError,
+    )
+    await expect(unwrapKeyWithPassphrase({ ...wrapper, iterations: 10 }, 'giusta')).rejects.toBeInstanceOf(
+      AuthCryptoFormatError,
+    )
+  })
+
+  it('valida il PIN (6+ cifre), esegue wrap/unwrap e separa il dominio dalla passphrase', async () => {
+    expect(isValidPin('123456')).toBe(true)
+    expect(isValidPin('12345678')).toBe(true)
+    expect(isValidPin('12345')).toBe(false)
+    expect(isValidPin('12ab56')).toBe(false)
+
+    const dataKey = await generateLocalDataKey(true)
+    await expect(wrapKeyWithPin(dataKey, '12345')).rejects.toBeInstanceOf(InvalidPinError)
+
+    const pinWrapper = await wrapKeyWithPin(dataKey, '654321', { iterations: FAST_ITERATIONS })
+    const unlocked = await unwrapKeyWithPin(pinWrapper, '654321')
+    expect(unlocked.extractable).toBe(false)
+
+    await expect(unwrapKeyWithPin(pinWrapper, '111111')).rejects.toBeInstanceOf(AuthUnlockError)
+    await expect(unwrapKeyWithPin(pinWrapper, '12345')).rejects.toBeInstanceOf(InvalidPinError)
+
+    // Separazione domini HKDF + AAD: un wrapper PIN non è apribile come passphrase anche con stringa identica.
+    await expect(unwrapKeyWithPassphrase(pinWrapper, '654321')).rejects.toBeInstanceOf(AuthUnlockError)
+    const passWrapper = await wrapKeyWithPassphrase(dataKey, '654321', { iterations: FAST_ITERATIONS })
+    await expect(unwrapKeyWithPin(passWrapper, '654321')).rejects.toBeInstanceOf(AuthUnlockError)
+  })
+})
+
+describe('authCrypto — rilevazione host IP e WebAuthn PRF', () => {
+  it('rileva correttamente hostname IPv4 e IPv6 distinguendoli da localhost e domini', () => {
+    expect(isIpHostname('192.168.1.50')).toBe(true)
+    expect(isIpHostname('127.0.0.1')).toBe(true)
+    expect(isIpHostname('10.0.0.1')).toBe(true)
+    expect(isIpHostname('::1')).toBe(true)
+    expect(isIpHostname('[::1]')).toBe(true)
+    expect(isIpHostname('[fe80::1]')).toBe(true)
+    expect(isIpHostname('2001:db8::1')).toBe(true)
+    expect(isIpHostname('::ffff:192.0.2.128')).toBe(true)
+
+    expect(isIpHostname('localhost')).toBe(false)
+    expect(isIpHostname('pocketly.vercel.app')).toBe(false)
+    expect(isIpHostname('pocketly.home.arpa')).toBe(false)
+    expect(isIpHostname('192.168.1.999')).toBe(false)
+    expect(isIpHostname('')).toBe(false)
+  })
+
+  it('classifica correttamente l’ambiente WebAuthn PRF', () => {
+    expect(
+      checkWebAuthnPrfEnvironment({
+        hostname: '192.168.1.50',
+        isSecureContext: true,
+        hasWebAuthn: true,
+        hasCrypto: true,
+      }),
+    ).toEqual({ supported: false, reason: 'ip-host' })
+
+    expect(
+      checkWebAuthnPrfEnvironment({
+        hostname: '[::1]',
+        isSecureContext: true,
+        hasWebAuthn: true,
+        hasCrypto: true,
+      }),
+    ).toEqual({ supported: false, reason: 'ip-host' })
+
+    expect(
+      checkWebAuthnPrfEnvironment({
+        hostname: 'pocketly.vercel.app',
+        isSecureContext: false,
+        hasWebAuthn: true,
+        hasCrypto: true,
+      }),
+    ).toEqual({ supported: false, reason: 'insecure-context' })
+
+    expect(
+      checkWebAuthnPrfEnvironment({
+        hostname: 'localhost',
+        isSecureContext: true,
+        hasWebAuthn: false,
+        hasCrypto: true,
+      }),
+    ).toEqual({ supported: false, reason: 'unsupported' })
+
+    expect(
+      checkWebAuthnPrfEnvironment({
+        hostname: 'localhost',
+        isSecureContext: true,
+        hasWebAuthn: true,
+        hasCrypto: true,
+      }),
+    ).toEqual({ supported: true, rpId: 'localhost' })
+  })
+
+  it('blocca la registrazione WebAuthn PRF su host IP senza invocare navigator.credentials.create', async () => {
+    const createSpy = vi.fn()
+    let err: unknown
+    try {
+      await registerWebAuthnPrf({
+        credentials: { create: createSpy },
+        env: { hostname: '192.168.1.50', isSecureContext: true, hasWebAuthn: true, hasCrypto: true },
+      })
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(WebAuthnPrfUnavailableError)
+    expect((err as WebAuthnPrfUnavailableError).reason).toBe('ip-host')
+    expect(createSpy).not.toHaveBeenCalled()
+  })
+
+  it('rifiuta se prf.enabled !== true o se l’utente annulla', async () => {
+    const env = { hostname: 'localhost', isSecureContext: true, hasWebAuthn: true, hasCrypto: true }
+    const noPrfCreate = vi.fn(async () => ({
+      id: 'cred',
+      type: 'public-key',
+      rawId: new Uint8Array([1, 2, 3]).buffer,
+      getClientExtensionResults: () => ({ prf: { enabled: false } }),
+    })) as unknown as CredentialsContainer['create']
+
+    let err: unknown
+    try {
+      await registerWebAuthnPrf({ credentials: { create: noPrfCreate }, env })
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(WebAuthnPrfUnavailableError)
+    expect((err as WebAuthnPrfUnavailableError).reason).toBe('prf-not-enabled')
+
+    const cancelCreate = vi.fn(async () => {
+      const domErr = new Error('cancelled')
+      domErr.name = 'NotAllowedError'
+      throw domErr
+    }) as unknown as CredentialsContainer['create']
+
+    let cancelErr: unknown
+    try {
+      await registerWebAuthnPrf({ credentials: { create: cancelCreate }, env })
+    } catch (e) {
+      cancelErr = e
+    }
+    expect(cancelErr).toBeInstanceOf(WebAuthnPrfUnavailableError)
+    expect((cancelErr as WebAuthnPrfUnavailableError).reason).toBe('cancelled')
+  })
+
+  it('supporta wrap/unwrap con output PRF diretto da create() e con fallback get()', async () => {
+    const env = { hostname: 'pocketly.vercel.app', isSecureContext: true, hasWebAuthn: true, hasCrypto: true }
+    const prfOutput = randomBytes(32)
+    const rawId = new Uint8Array([10, 20, 30, 40])
+    const dataKey = await generateLocalDataKey(true)
+
+    // Caso 1: create() restituisce prf.results.first direttamente
+    const directCreate = vi.fn(async () => ({
+      id: 'c1',
+      type: 'public-key',
+      rawId: rawId.buffer,
+      getClientExtensionResults: () => ({ prf: { enabled: true, results: { first: prfOutput } } }),
+    })) as unknown as CredentialsContainer['create']
+
+    const wrapper1 = await createWebAuthnPrfWrapper(dataKey, {
+      credentials: { create: directCreate, get: vi.fn() },
+      env,
+    })
+    const unlocked1 = await unwrapKeyWithPrfOutput(wrapper1, prfOutput)
+    expect(unlocked1.extractable).toBe(false)
+
+    // Output PRF errato rifiutato
+    await expect(unwrapKeyWithPrfOutput(wrapper1, randomBytes(32))).rejects.toBeInstanceOf(AuthUnlockError)
+    // Wrapper PRF non usabile con unwrapKeyWithPassphrase
+    await expect(unwrapKeyWithPrfOutput(wrapper1, randomBytes(16))).rejects.toBeInstanceOf(AuthCryptoFormatError)
+
+    // Caso 2: create() ha prf.enabled=true senza results.first -> fallback su evaluateWebAuthnPrf (get)
+    const createWithoutResult = vi.fn(async () => ({
+      id: 'c2',
+      type: 'public-key',
+      rawId: rawId.buffer,
+      getClientExtensionResults: () => ({ prf: { enabled: true } }),
+    })) as unknown as CredentialsContainer['create']
+    const getWithResult = vi.fn(async () => ({
+      id: 'c2',
+      type: 'public-key',
+      rawId: rawId.buffer,
+      getClientExtensionResults: () => ({ prf: { results: { first: prfOutput.buffer } } }),
+    })) as unknown as CredentialsContainer['get']
+
+    const wrapper2 = await createWebAuthnPrfWrapper(dataKey, {
+      credentials: { create: createWithoutResult, get: getWithResult },
+      env,
+    })
+    expect(getWithResult).toHaveBeenCalledTimes(1)
+
+    const evalOut = await evaluateWebAuthnPrf(wrapper2.credentialId, randomBytes(PRF_SALT_BYTES), {
+      credentials: { get: getWithResult },
+      env,
+    })
+    expect(evalOut).toEqual(prfOutput)
+
+    const unlocked2 = await unwrapKeyWithPrfOutput(wrapper2, evalOut)
+    const directWrap = await wrapKeyWithPrfOutput(dataKey, evalOut, wrapper2.credentialId, randomBytes(PRF_SALT_BYTES))
+    expect(unlocked2.type).toBe('secret')
+    expect(directWrap.version).toBe(1)
+  })
+})

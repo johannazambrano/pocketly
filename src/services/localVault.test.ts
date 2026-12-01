@@ -1,0 +1,228 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createDefaultData } from '@/domain/defaults'
+import { generateLocalDataKey, randomBytes } from './authCrypto'
+import { deriveBackupKey } from './backupCrypto'
+import {
+  clearLocalVaultKey,
+  decryptLocalJson,
+  decryptSyncConfig,
+  encryptLocalJson,
+  encryptSyncConfig,
+  FINANCE_DATA_KEY,
+  getLocalVaultKey,
+  isEncryptedLocalRecord,
+  isEncryptedSyncConfigRecord,
+  isLocalVaultActive,
+  LOCAL_ENCRYPTED_FORMAT,
+  LOCAL_VAULT_AAD,
+  LocalVaultDecryptError,
+  LocalVaultFormatError,
+  migrateLocalStorageToEncrypted,
+  migrateLocalStorageToPlaintext,
+  setLocalVaultKey,
+  SYNC_CONFIG_KEY,
+  type SyncConfigData,
+} from './localVault'
+
+const idbStore = new Map<IDBValidKey, unknown>()
+const setManySpy = vi.fn(async (entries: [IDBValidKey, unknown][]) => {
+  for (const [k, v] of entries) idbStore.set(k, v)
+})
+const setSpy = vi.fn(async (key: IDBValidKey, value: unknown) => {
+  idbStore.set(key, value)
+})
+
+vi.mock('idb-keyval', () => ({
+  get: vi.fn(async (key: IDBValidKey) => idbStore.get(key)),
+  set: (key: IDBValidKey, value: unknown) => setSpy(key, value),
+  setMany: (entries: [IDBValidKey, unknown][]) => setManySpy(entries),
+}))
+
+describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
+  beforeEach(() => {
+    clearLocalVaultKey()
+    idbStore.clear()
+    setManySpy.mockClear()
+    setSpy.mockClear()
+  })
+
+  it('mantiene e azzera correttamente localDataKey in RAM', async () => {
+    expect(isLocalVaultActive()).toBe(false)
+    expect(getLocalVaultKey()).toBeNull()
+
+    const key = await generateLocalDataKey(false)
+    setLocalVaultKey(key)
+    expect(isLocalVaultActive()).toBe(true)
+    expect(getLocalVaultKey()).toBe(key)
+
+    clearLocalVaultKey()
+    expect(isLocalVaultActive()).toBe(false)
+    expect(getLocalVaultKey()).toBeNull()
+  })
+
+  it('cifra e decifra JSON con AES-256-GCM e AAD dedicato', async () => {
+    const key = await generateLocalDataKey(false)
+    const sample = { nota: 'Spesa caffè ☕', amount: 450, date: '2026-11-30' }
+
+    const rec = await encryptLocalJson(sample, key, LOCAL_VAULT_AAD.financeData)
+    expect(rec.format).toBe(LOCAL_ENCRYPTED_FORMAT)
+    expect(isEncryptedLocalRecord(rec)).toBe(true)
+    expect(JSON.stringify(rec)).not.toContain('caffè')
+    expect(JSON.stringify(rec)).not.toContain('450')
+
+    const rec2 = await encryptLocalJson(sample, key, LOCAL_VAULT_AAD.financeData)
+    expect(rec2.iv).not.toBe(rec.iv)
+    expect(rec2.data).not.toBe(rec.data)
+
+    const back = await decryptLocalJson<typeof sample>(rec, key, LOCAL_VAULT_AAD.financeData)
+    expect(back).toEqual(sample)
+  })
+
+  it('rifiuta chiave errata, AAD sbagliato, ciphertext alterato e record malformati', async () => {
+    const key1 = await generateLocalDataKey(false)
+    const key2 = await generateLocalDataKey(false)
+    const rec = await encryptLocalJson({ ok: true }, key1, LOCAL_VAULT_AAD.financeData)
+
+    await expect(decryptLocalJson(rec, key2, LOCAL_VAULT_AAD.financeData)).rejects.toBeInstanceOf(
+      LocalVaultDecryptError,
+    )
+    await expect(decryptLocalJson(rec, key1, LOCAL_VAULT_AAD.syncConfig)).rejects.toBeInstanceOf(
+      LocalVaultDecryptError,
+    )
+
+    const bytes = Uint8Array.from(atob(rec.data), (c) => c.charCodeAt(0))
+    bytes[0] = bytes[0]! ^ 1
+    const tampered = { ...rec, data: btoa(String.fromCharCode(...bytes)) }
+    await expect(decryptLocalJson(tampered, key1, LOCAL_VAULT_AAD.financeData)).rejects.toBeInstanceOf(
+      LocalVaultDecryptError,
+    )
+
+    await expect(decryptLocalJson({ ...rec, version: 2 as 1 }, key1, LOCAL_VAULT_AAD.financeData)).rejects.toBeInstanceOf(
+      LocalVaultFormatError,
+    )
+    await expect(decryptLocalJson({ ...rec, iv: 'invalid!' }, key1, LOCAL_VAULT_AAD.financeData)).rejects.toBeInstanceOf(
+      LocalVaultFormatError,
+    )
+    await expect(decryptLocalJson({ ...rec, iv: btoa('short') }, key1, LOCAL_VAULT_AAD.financeData)).rejects.toBeInstanceOf(
+      LocalVaultFormatError,
+    )
+    // Ciphertext valido solo come lunghezza ma < 16 byte tag
+    await expect(
+      decryptLocalJson({ ...rec, data: btoa('tiny') }, key1, LOCAL_VAULT_AAD.financeData),
+    ).rejects.toBeInstanceOf(LocalVaultFormatError)
+
+    // Payload decifrato che non è JSON valido
+    const notJsonIv = randomBytes(12)
+    const notJsonCipher = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: notJsonIv, additionalData: new TextEncoder().encode(LOCAL_VAULT_AAD.financeData) },
+      key1,
+      new TextEncoder().encode('non-e-json'),
+    )
+    await expect(
+      decryptLocalJson(
+        {
+          format: LOCAL_ENCRYPTED_FORMAT,
+          version: 1,
+          iv: btoa(String.fromCharCode(...notJsonIv)),
+          data: btoa(String.fromCharCode(...new Uint8Array(notJsonCipher))),
+        },
+        key1,
+        LOCAL_VAULT_AAD.financeData,
+      ),
+    ).rejects.toBeInstanceOf(LocalVaultFormatError)
+  })
+
+  it('cifra serverKey e SyncState.base dentro sync-config lasciando fuori solo DerivedKey', async () => {
+    const localKey = await generateLocalDataKey(false)
+    const derived = await deriveBackupKey('sync-passphrase', undefined, 100_000)
+    const baseData = createDefaultData('it')
+    baseData.oneTimeExpenses.push({
+      id: 'exp-1',
+      name: 'Affitto segreto',
+      amount: 95000,
+      date: '2026-11-30',
+      categoryId: baseData.categories[0]!.id,
+      paymentMethodId: baseData.paymentMethods[0]!.id,
+      notes: 'riservato',
+      tagIds: [],
+    })
+
+    const cfg: SyncConfigData = {
+      serverKey: 'chiave-server-super-segreta-da-32-char',
+      key: derived,
+      state: { version: 7, base: baseData, lastSyncedAt: '2026-11-30T10:00:00Z' },
+    }
+
+    const encrypted = await encryptSyncConfig(cfg, localKey)
+    expect(isEncryptedSyncConfigRecord(encrypted)).toBe(true)
+    expect(encrypted.key).toBe(derived)
+    expect(encrypted.key.key.extractable).toBe(false)
+
+    const serialized = JSON.stringify(encrypted)
+    expect(serialized).not.toContain('chiave-server-super-segreta')
+    expect(serialized).not.toContain('Affitto segreto')
+    expect(serialized).not.toContain('95000')
+    expect('serverKey' in encrypted).toBe(false)
+    expect('state' in encrypted).toBe(false)
+
+    const back = await decryptSyncConfig(encrypted, localKey)
+    expect(back.serverKey).toBe(cfg.serverKey)
+    expect(back.key).toBe(derived)
+    expect(back.state).toEqual(cfg.state)
+
+    const otherKey = await generateLocalDataKey(false)
+    await expect(decryptSyncConfig(encrypted, otherKey)).rejects.toBeInstanceOf(LocalVaultDecryptError)
+  })
+
+  it('migra atomicamente chiaro <-> cifrato sia finance-data sia sync-config', async () => {
+    const localKey = await generateLocalDataKey(false)
+    const derived = await deriveBackupKey('sync-password', undefined, 100_000)
+    const financeData = createDefaultData('it')
+    financeData.oneTimeExpenses.push({
+      id: 'e1',
+      name: 'Spesa riservata',
+      amount: 1234,
+      date: '2026-11-30',
+      categoryId: financeData.categories[0]!.id,
+      paymentMethodId: financeData.paymentMethods[0]!.id,
+      notes: '',
+      tagIds: [],
+    })
+    const plainSync: SyncConfigData = {
+      serverKey: 'server-key-chiaro',
+      key: derived,
+      state: { version: 3, base: financeData, lastSyncedAt: '2026-11-30T12:00:00Z' },
+    }
+
+    idbStore.set(FINANCE_DATA_KEY, financeData)
+    idbStore.set(SYNC_CONFIG_KEY, plainSync)
+
+    // Migrazione chiaro -> cifrato + scrittura atomica di config aggiuntiva in una sola setMany
+    await migrateLocalStorageToEncrypted(localKey, [['auth-local-config', { enabled: true }]])
+    expect(setManySpy).toHaveBeenCalledTimes(1)
+
+    const encFin = idbStore.get(FINANCE_DATA_KEY)
+    const encSync = idbStore.get(SYNC_CONFIG_KEY)
+    expect(isEncryptedLocalRecord(encFin)).toBe(true)
+    expect(isEncryptedSyncConfigRecord(encSync)).toBe(true)
+    expect(idbStore.get('auth-local-config')).toEqual({ enabled: true })
+    expect(JSON.stringify(encFin)).not.toContain('Spesa riservata')
+    expect(JSON.stringify(encSync)).not.toContain('server-key-chiaro')
+
+    // Idempotenza con la stessa chiave
+    setManySpy.mockClear()
+    await migrateLocalStorageToEncrypted(localKey)
+    expect(setManySpy).not.toHaveBeenCalled()
+
+    // Chiave errata durante la migrazione verso chiaro non scrive nulla in IndexedDB
+    const wrongKey = await generateLocalDataKey(false)
+    await expect(migrateLocalStorageToPlaintext(wrongKey)).rejects.toBeInstanceOf(LocalVaultDecryptError)
+    expect(isEncryptedLocalRecord(idbStore.get(FINANCE_DATA_KEY))).toBe(true)
+    expect(isEncryptedSyncConfigRecord(idbStore.get(SYNC_CONFIG_KEY))).toBe(true)
+
+    // Migrazione inversa cifrato -> chiaro con chiave corretta
+    await migrateLocalStorageToPlaintext(localKey)
+    expect(idbStore.get(FINANCE_DATA_KEY)).toEqual(financeData)
+    expect(idbStore.get(SYNC_CONFIG_KEY)).toEqual(plainSync)
+  })
+})

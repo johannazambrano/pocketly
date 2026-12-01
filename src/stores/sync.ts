@@ -1,8 +1,16 @@
 import { del, get, set } from 'idb-keyval'
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, watch, type WatchStopHandle } from 'vue'
 import { CryptoUnavailableError, isCryptoAvailable, WrongPasswordError, type DerivedKey } from '@/services/backupCrypto'
 import { HttpAuthError, HttpBlockedError, HttpUnreachableError } from '@/services/http'
+import {
+  decryptSyncConfig,
+  encryptSyncConfig,
+  getLocalVaultKey,
+  isEncryptedSyncConfigRecord,
+  SYNC_CONFIG_KEY,
+  type SyncConfigData,
+} from '@/services/localVault'
 import { createSyncApi, isSyncServerAvailable } from '@/services/sync/api'
 import {
   prepareConnection,
@@ -19,7 +27,6 @@ import { NewerFormatError } from '@/services/migration'
 import type { FinanceData } from '@/types/models'
 import { clonePlain } from '@/utils/clone'
 
-const CONFIG_KEY = 'sync-config'
 /** Attesa dopo una modifica prima di inviarla, per raggruppare più modifiche di fila. */
 const CHANGE_DELAY_MS = 1500
 /**
@@ -32,11 +39,7 @@ const PERIODIC_MS = 20 * 1000
  * Configurazione salvata sul dispositivo, fuori dai dati finanziari (non finisce nei backup).
  * La chiave di cifratura è un CryptoKey non estraibile: la password non viene salvata.
  */
-interface SyncConfig {
-  serverKey: string
-  key: DerivedKey
-  state: SyncState
-}
+type SyncConfig = SyncConfigData
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error'
 /** Cosa è andato storto, per mostrare il messaggio giusto. */
@@ -80,8 +83,13 @@ export const useSyncStore = defineStore('sync', () => {
   async function saveConfig(next: SyncConfig | null) {
     config.value = next
     try {
-      if (next) await set(CONFIG_KEY, { ...next, state: clonePlain(next.state) })
-      else await del(CONFIG_KEY)
+      if (next) {
+        const normalized: SyncConfig = { ...next, state: clonePlain(next.state) }
+        const localKey = getLocalVaultKey()
+        await set(SYNC_CONFIG_KEY, localKey ? await encryptSyncConfig(normalized, localKey) : normalized)
+      } else {
+        await del(SYNC_CONFIG_KEY)
+      }
     } catch (e) {
       console.error('Salvataggio della configurazione di sincronizzazione non riuscito', e)
     }
@@ -122,13 +130,17 @@ export const useSyncStore = defineStore('sync', () => {
         key: cfg.key,
         state: cfg.state,
         getLocal: () => finance.data,
-        setLocal: (data) => void finance.applySynced(data),
+        setLocal: (data) => {
+          if (config.value === cfg) void finance.applySynced(data)
+        },
       })
-      // Nel frattempo la sincronizzazione potrebbe essere stata disattivata.
-      if (config.value === cfg) await saveConfig({ ...cfg, state })
+      // Nel frattempo la sincronizzazione potrebbe essere stata disattivata o messa in pausa dal blocco.
+      if (config.value !== cfg) return
+      await saveConfig({ ...cfg, state })
       status.value = 'synced'
       problem.value = null
     } catch (e) {
+      if (config.value !== cfg) return
       const p = problemOf(e)
       if (p === 'unknown') console.error('Sincronizzazione non riuscita', e)
       problem.value = p
@@ -137,12 +149,26 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   let changeTimer: ReturnType<typeof setTimeout> | undefined
+  let periodicTimer: ReturnType<typeof setInterval> | undefined
+  let stopDataWatch: WatchStopHandle | null = null
   let listening = false
+
+  function onVisibilityChange() {
+    if (typeof document !== 'undefined' && document.visibilityState === 'visible') void syncNow()
+  }
+
+  function onOnline() {
+    void syncNow()
+  }
+
+  function onFocus() {
+    void syncNow()
+  }
 
   function startTriggers() {
     if (listening) return
     listening = true
-    watch(
+    stopDataWatch = watch(
       () => finance.data,
       () => {
         if (!config.value) return
@@ -151,20 +177,62 @@ export const useSyncStore = defineStore('sync', () => {
       },
       { deep: true },
     )
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') void syncNow()
-    })
-    window.addEventListener('online', () => void syncNow())
-    // Due finestre affiancate restano sempre "visibili": passare dall'una all'altra si vede solo dal focus.
-    window.addEventListener('focus', () => void syncNow())
-    setInterval(() => {
-      if (document.visibilityState === 'visible') void syncNow()
-    }, PERIODIC_MS)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
+      periodicTimer = setInterval(() => {
+        if (document.visibilityState === 'visible') void syncNow()
+      }, PERIODIC_MS)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', onOnline)
+      // Due finestre affiancate restano sempre "visibili": passare dall'una all'altra si vede solo dal focus.
+      window.addEventListener('focus', onFocus)
+    }
+  }
+
+  function stopTriggers() {
+    clearTimeout(changeTimer)
+    changeTimer = undefined
+    stopDataWatch?.()
+    stopDataWatch = null
+    clearInterval(periodicTimer)
+    periodicTimer = undefined
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('focus', onFocus)
+    }
+    listening = false
+  }
+
+  /** Sospende i trigger e rimuove `serverKey` e `SyncState.base` dalla RAM al blocco dell'app senza toccare IndexedDB. */
+  function pauseForLock() {
+    stopTriggers()
+    again = false
+    config.value = null
+    pendingChoice.value = null
+    status.value = 'idle'
+    problem.value = null
   }
 
   async function init() {
     try {
-      config.value = (await get<SyncConfig>(CONFIG_KEY)) ?? null
+      const raw = await get<unknown>(SYNC_CONFIG_KEY)
+      if (isEncryptedSyncConfigRecord(raw)) {
+        const localKey = getLocalVaultKey()
+        if (!localKey) {
+          config.value = null
+        } else {
+          try {
+            config.value = await decryptSyncConfig(raw, localKey)
+          } catch (e) {
+            console.error('Decifratura della configurazione di sincronizzazione non riuscita', e)
+            config.value = null
+          }
+        }
+      } else {
+        config.value = (raw as SyncConfig | undefined) ?? null
+      }
     } catch {
       config.value = null
     }
@@ -226,7 +294,8 @@ export const useSyncStore = defineStore('sync', () => {
 
   /** Scollega questo dispositivo: i dati restano qui e sul server, smette solo di sincronizzare. */
   async function disconnect() {
-    clearTimeout(changeTimer)
+    stopTriggers()
+    again = false
     await saveConfig(null)
     status.value = 'idle'
     problem.value = null
@@ -242,6 +311,7 @@ export const useSyncStore = defineStore('sync', () => {
     pendingChoice,
     serverKey: computed(() => config.value?.serverKey ?? ''),
     init,
+    pauseForLock,
     syncNow,
     connect,
     choose,

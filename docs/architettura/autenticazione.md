@@ -5,6 +5,8 @@ source-files:
   - src/router/index.ts
   - src/utils/settingsSections.ts
   - src/services/storage.ts
+  - src/services/authCrypto.ts
+  - src/services/localVault.ts
   - src/services/backupCrypto.ts
   - src/services/sync/api.ts
   - src/services/sync/engine.ts
@@ -18,9 +20,14 @@ source-files:
   - src/views/SettingsView.vue
   - server/main.py
   - server/webpush.py
+  - src/utils/base64.ts
+  - src/services/http.ts
+  - public/push-worker.js
+  - deploy/proxmox/make-cert.sh
   - deploy/proxmox/nginx/pocketly.conf
   - deploy/proxmox/pocketly-sync.service
-verified: 2026-11-26
+  - vercel.json
+verified: 2026-11-30
 ---
 
 # Progetto e Piano Implementativo: Autenticazione (PKT-12)
@@ -36,7 +43,7 @@ L'autenticazione di Pocketly rispetta integralmente i principi cardine dell'app 
 | Asse | Stato attuale | Progetto target (PKT-12) |
 |---|---|---|
 | **Uso locale / offline** | Accesso immediato senza account | **Invariato:** uso puramente locale sempre consentito senza login né server (incluso deploy statico Vercel). |
-| **Privacy sul dispositivo (Livello A)** | Nessun blocco; IndexedDB in chiaro | **Blocco locale opzionale:** Lock screen + auto-lock + privacy screen + **cifratura AES-256-GCM at-rest** di `'finance-data'` e `SyncState.base`, con sblocco rapido biometrico (WebAuthn PRF) o PIN / passphrase. |
+| **Privacy sul dispositivo (Livello A)** | Nessun blocco; IndexedDB in chiaro | **Blocco locale opzionale:** Lock screen + auto-lock + privacy screen + **cifratura AES-256-GCM at-rest** di `'finance-data'` e dei dati sensibili di `'sync-config'` (`SyncState.base` e `serverKey` finché è attiva la sync legacy), con sblocco rapido biometrico (WebAuthn PRF) o PIN / passphrase. |
 | **Autenticazione server (Livello B)** | `POCKETLY_SYNC_KEY` statica unica | **Account su invito/admin** (self-hosted Proxmox) + **sessioni revocabili per dispositivo** (Refresh Token in cookie `HttpOnly` con rotazione + Access Token breve in RAM). |
 | **Credenziali Zero-Knowledge** | Due segreti separati (`serverKey` + `password`) | **Master Password unica Zero-Knowledge** (`PBKDF2` → `HKDF` per `authKey` ⊥ `masterEncKey`) + **Envelope Encryption (`vaultDEK`)** + **Recovery Key**. |
 | **Password Manager & Autofill** | Form sync con `serverKey` `autocomplete="off"` | **Piena compatibilità nativa** (Apple Passwords, Google Password Manager, Bitwarden, 1Password, KeePassXC, Proton Pass) su login, registrazione 2-step, cambio password e sblocco locale. |
@@ -81,7 +88,7 @@ flowchart TD
 ```
 
 ### 3.1 Derivazione delle chiavi e separazione dei domini
-- **Normalizzazione input:** `username` normalizzato (`trim().toLowerCase()`, regex `^[a-z0-9._-]{3,32}$`); `masterPassword` normalizzata con `password.normalize('NFC')` (come in `deriveKey` di `backupCrypto.ts`, lunghezza minima consigliata 12 caratteri, pavimento rigido `MIN_PASSWORD_LENGTH = 8`).
+- **Normalizzazione input:** `username` normalizzato (`trim().toLowerCase()`, regex `^[a-z0-9._-]{3,32}$`); `masterPassword` normalizzata con `password.normalize('NFC')` (come in `deriveKey` di `backupCrypto.ts`). Per le nuove registrazioni e i cambi Master Password si applica un pavimento rigido di almeno **12 caratteri** più controllo/indicatore di robustezza (decisione del punto 4 di [sicurezza.md](./sicurezza.md)); `MIN_PASSWORD_LENGTH = 8` in `backupCrypto.ts` resta solo per la compatibilità in lettura dei vecchi backup manuali v1 e dei dati legacy in migrazione.
 - **Pre-login KDF params anti-enumerazione:** `POST /api/auth/params` accetta `{ "username": "..." }` e restituisce `{ "kdf": "PBKDF2-SHA256", "iterations": 600000, "salt": "<base64-16B>" }`. Se lo username non esiste, il server restituisce comunque un salt **sintetico deterministico** `HMAC-SHA256(server_pepper, normalized_username)[:16]`, impedendo di enumerare gli account esistenti.
 - **Derivazione client:**
   1. `IKM = PBKDF2-SHA-256(masterPassword_NFC, userSalt, iterations)` → 256 bit importati come chiave `HKDF` in RAM.
@@ -93,7 +100,7 @@ flowchart TD
 - Ogni archivio (`vault_id`, UUID) dispone di una chiave dati casuale **`vaultDEK`** (AES-256-GCM 256 bit).
 - I payload di sincronizzazione sono cifrati con `vaultDEK` in formato `EncryptedBackup` v2 (retrocompatibile in lettura con i backup v1 esportati manualmente, con `AAD = "pocketly-vault:<vaultId>:v2"` e supporto al campo opzionale `compression: 'gzip'` coordinato con [scalabilita.md](./scalabilita.md) §4.4).
 - **Cambio Master Password senza ricifratura dello storico:** l'utente deriva una nuova coppia `(newAuthKey, newMasterEncKey)` con un nuovo `kdf_salt`, ri-cifra localmente solo la propria `encrypted_private_key` e i propri `wrapped_dek`, e invia l'aggiornamento atomico a `POST /api/auth/change-password`.
-- **Recovery Key (recupero Zero-Knowledge senza SMTP):** alla registrazione il client genera una chiave casuale a 256 bit formattata in gruppi leggibili Base32 (es. `PKLY-XXXX-XXXX-...`), mostrata una sola volta con opzione copia/stampa. Da essa deriva una `recoveryWrapKey` che cifra un bundle `{ privateKey, personalVaultDEK }` salvato sul server in `users.encrypted_recovery_blob`. In caso di dimenticanza della Master Password, l'amministratore self-hosted emette un token di reset monouso (via pannello Admin o CLI); l'utente inserisce token + Recovery Key + nuova Master Password, il client decifra il bundle localmente, lo ri-cifra con la nuova `masterEncKey` e completa il ripristino su `POST /api/auth/recover`.
+- **Recovery Key (recupero Zero-Knowledge senza SMTP):** alla registrazione il client genera una chiave casuale a 256 bit formattata in gruppi leggibili Base32 (es. `PKLY-XXXX-XXXX-...`), mostrata una sola volta con opzione copia, download `Blob` `.txt` e stampa in-page tramite CSS `@media print` (compatibile con la CSP `script-src 'self'` e `Cross-Origin-Opener-Policy: same-origin` di `PKT-14`, evitando popup `window.open()` con HTML/script inline). Da essa deriva una `recoveryWrapKey` che cifra un bundle `{ privateKey, personalVaultDEK }` salvato sul server in `users.encrypted_recovery_blob`. In caso di dimenticanza della Master Password, l'amministratore self-hosted emette un token di reset monouso (via pannello Admin o CLI); l'utente inserisce token + Recovery Key + nuova Master Password, il client decifra il bundle localmente, lo ri-cifra con la nuova `masterEncKey` e completa il ripristino su `POST /api/auth/recover`.
 
 ### 3.3 Archivi Condivisi Coppia/Famiglia (ECDH P-256)
 - Alla creazione dell'account ogni utente genera una coppia asimmetrica **ECDH P-256** (chiave pubblica in chiaro in `users.public_key`, chiave privata PKCS#8 cifrata con `masterEncKey` e `AAD = "pocketly-privkey-v1:<userId>"` in `users.encrypted_private_key`).
@@ -111,16 +118,16 @@ flowchart TD
 Il Livello A opera **interamente sul dispositivo (100% offline)**, senza dipendere dal server: funziona anche per chi usa Pocketly solo in locale o dalla build statica su Vercel.
 
 ### 4.1 Cifratura At-Rest di IndexedDB (`src/services/localVault.ts`, `src/services/storage.ts`)
-- **Stato predefinito (zero attrito):** blocco disattivato; `deviceDataStore` legge/scrive `'finance-data'` esattamente come oggi.
+- **Stato predefinito (zero attrito):** blocco disattivato; `deviceDataStore` legge/scrive `'finance-data'` esattamente come oggi. `authCrypto.ts` riusa i codec condivisi di [`src/utils/base64.ts`](../../src/utils/base64.ts) (`bytesToBase64`, `base64ToBytes`, `bytesToBase64Url`, `base64UrlToBytes`, introdotti da `PKT-27` Fase 1).
 - **Quando il blocco locale è attivo:**
   - Una chiave simmetrica locale `localDataKey` (AES-256-GCM 256 bit) vive **solo in RAM** dentro `useAuthStore` mentre l'app è sbloccata.
   - Su IndexedDB (chiave `'auth-local-config'`) vengono salvati esclusivamente i metadati di configurazione (timeout auto-lock, metodi abilitati) e i **wrapper cifrati** di `localDataKey`:
     1. **Wrapper primario (Passphrase locale o Master Password):** `PBKDF2-SHA-256` (600.000 iterazioni, salt casuale) + `AES-256-GCM`.
-    2. **Wrapper biometrico opzionale (WebAuthn PRF):** credenziale locale creata via `navigator.credentials.create` con `authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' }` ed estensione `prf: { eval: { first: salt32 } }`. Non richiede backend (supportata su iOS/Safari 18+, Chrome Android/Desktop, macOS Touch ID, Windows Hello). L'output PRF a 32 byte derivato dall'hardware passa da HKDF-SHA-256 e sblocca `localDataKey` con Face ID / impronta. Prima di attivare l'opzione, l'app verifica `getClientExtensionResults()?.prf?.enabled === true` con fallback pulito se non supportato.
+    2. **Wrapper biometrico opzionale (WebAuthn PRF):** credenziale locale creata via `navigator.credentials.create` con `authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' }` ed estensione `prf: { eval: { first: salt32 } }`. Non richiede backend (supportata su iOS/Safari 18+, Chrome Android/Desktop, macOS Touch ID, Windows Hello). L'output PRF a 32 byte derivato dall'hardware passa da HKDF-SHA-256 e sblocca `localDataKey` con Face ID / impronta. Prima di proporre o attivare l'opzione, l'app esegue un controllo preventivo su `location.hostname` (rilevazione IPv4/IPv6, disabilitando con grazia l'opzione con un messaggio chiaro anziché sollevare `SecurityError` su host IP) e verifica `getClientExtensionResults()?.prf?.enabled === true` con fallback pulito se non supportato.
     3. **Wrapper PIN locale opzionale (6+ cifre):** `PBKDF2-SHA-256` (600.000 iterazioni) + contatore errori persistito in `'auth-local-config'`. Dopo **5 errori consecutivi**, il wrapper PIN viene distrutto e l'app richiede obbligatoriamente la Passphrase/Master Password. La UI chiarisce esplicitamente che il PIN protegge da accessi casuali al telefono, mentre Biometria/Passphrase garantisce protezione crittografica piena anche contro estrazione fisica del profilo browser.
-  - **Dati cifrati su disco (incluso `SyncState.base`):**
+  - **Dati cifrati su disco (inclusi `SyncState.base` e `serverKey`):**
     - `'finance-data'` (gestito da `deviceDataStore` in [`src/services/storage.ts`](../../src/services/storage.ts)) viene salvato come envelope `EncryptedLocalRecord { format: 'pocketly-local-encrypted', version: 1, iv, data }` con `AAD = "pocketly-local-v1:finance-data"`.
-    - In `'sync-config'` ([`src/stores/sync.ts`](../../src/stores/sync.ts)), **`SyncState.base`** viene cifrata con la stessa `localDataKey` (`AAD = "pocketly-local-v1:sync-base"`), chiudendo la falla che lascerebbe altrimenti una copia completa di `FinanceData` leggibile in chiaro in IndexedDB.
+    - In `'sync-config'` ([`src/stores/sync.ts`](../../src/stores/sync.ts)), l'intero blocco sensibile `{ serverKey, state }` (quindi sia `SyncState.base` sia `serverKey` finché è attiva la sync legacy) viene cifrato con la stessa `localDataKey` (`AAD = "pocketly-local-v1:sync-config"`), lasciando fuori solo `key: DerivedKey` che è un `CryptoKey` non estraibile. Questo chiude integralmente il punto 3 di [sicurezza.md](./sicurezza.md) già nella Fase A.
     - Preferenze di avvio (`localStorage`: `'locale'`, `'appearance-platform'`, `'appearance-theme'`) e metadati non finanziari (`'backup-meta'`, `'notification-config'`) restano in chiaro per consentire il primo render senza lampi di tema e la diagnostica.
     - **`LoadErrorScreen` preservata:** se il record locale cifrato è corrotto, `readStoredDataRaw()` consente comunque di scaricare il blob grezzo senza mai sovrascriverlo.
 
@@ -150,9 +157,9 @@ sequenceDiagram
 ```
 
 - **Auto-lock:** configurabile in Impostazioni → Sicurezza (`/impostazioni/sicurezza`, integrata in [`src/utils/settingsSections.ts`](../../src/utils/settingsSections.ts)): *Immediato* (al passaggio in background), *1 min*, *5 min* (predefinito), *15 min*, oppure *Solo manuale*, più azione rapida «Blocca ora».
-- **Azzeramento RAM su `lock()`:** rimuove `localDataKey` e `accessToken` dalla memoria, resetta `useFinanceStore` (`ready = false`, `data = createEmptyData()`), ferma il polling in `useSyncStore` e chiude modali/Omnisearch.
+- **Azzeramento RAM su `lock()`:** rimuove `localDataKey` e `accessToken` dalla memoria, resetta `useFinanceStore` tramite `resetForLock()` (costruito sopra `finance.dispose()` — già introdotto con `finance.init()` idempotente da `PKT-27` Fase 1 — azzerando anche `data = createEmptyData()` in RAM), ferma il polling in `useSyncStore`, chiama `useNotificationsStore().cleanup()` (introdotto da `PKT-27` Fase 1) e chiude modali/Omnisearch.
 - **Privacy Screen nello switcher app:** al passaggio su `document.visibilityState === 'hidden'` (quando il blocco è attivo), `App.vue` rende un overlay opaco con il solo marchio Pocketly per impedire anteprime sensibili nello switcher di iOS/Android.
-- **Notifiche discrete:** opzione booleana in `NotificationConfig` («Nascondi importi e descrizioni nelle notifiche») che fa generare a [`useNotificationsStore`](../../src/stores/notifications.ts) testi generici ("Hai una scadenza in Pocketly") sia per i promemoria locali sia per i payload cifrati inviati al server push.
+- **Notifiche discrete e tocco sicuro:** opzione booleana in `NotificationConfig` («Nascondi importi e descrizioni nelle notifiche») che fa generare a [`useNotificationsStore`](../../src/stores/notifications.ts) testi generici ("Hai una scadenza in Pocketly") sia per i promemoria locali sia per i payload cifrati inviati al server push. Inoltre, quando l'utente tocca una notifica, [`public/push-worker.js`](../../public/push-worker.js) valida il percorso con `safeAppPath` (`PKT-14`) e invia `POCKETLY_NAVIGATE`: in `src/main.ts`, se `auth.locked === true`, la navigazione non bypassa mai `LockScreen` e viene accodata per essere applicata solo dopo lo sblocco.
 
 ### 4.3 Compatibilità Nativa con Password Manager e Autofill
 Il modello a **Master Password unica** rende Pocketly compatibile con Apple Passwords / iCloud Keychain, Google Password Manager, Bitwarden, 1Password, KeePassXC e Proton Pass. Tutti i moduli di autenticazione devono rispettare questi contratti HTML:
@@ -170,7 +177,9 @@ Il modello a **Master Password unica** rende Pocketly compatibile con Apple Pass
 4. **Schermata di sblocco (`LockScreen.vue`):**
    - **Sblocco con Master Password / passphrase:** `<form>` contenente `<input type="text" name="username" autocomplete="username" :value="auth.username || 'pocketly-local'" readonly class="sr-only" tabindex="-1" aria-hidden="true" />` (mai `display: none`) + `<input type="password" name="password" autocomplete="current-password" />`, abilitando l'autofill 1-tap anche allo sblocco.
    - **Campo PIN locale (6 cifre):** marcato esplicitamente come **non-password** (`type="text" inputmode="numeric" autocomplete="off"`, mascheramento CSS `-webkit-text-security: disc`, attributi `data-1p-ignore`, `data-bwignore="true"`, `data-lpignore="true"`) per evitare che il password manager sovrascriva per errore la Master Password con il PIN.
-5. **Nota WebAuthn PRF e hostname Proxmox:** i password manager funzionano in HTTPS sia su IP sia su hostname, ma **la specifica WebAuthn vieta indirizzi IP nudi come `rpId`**. Per usare lo sblocco biometrico WebAuthn PRF in rete domestica su Proxmox occorre servire Pocketly con un hostname stabile (es. dominio proprio o DNS locale).
+5. **Nota WebAuthn PRF, hostname Proxmox e CSP/Permissions-Policy:**
+   - I password manager funzionano in HTTPS sia su IP sia su hostname, ma **la specifica WebAuthn vieta indirizzi IP nudi come `rpId`**. Poiché [`deploy/proxmox/make-cert.sh`](../../deploy/proxmox/make-cert.sh) (`PKT-14`) crea una CA con `nameConstraints` critico ristretto al solo IP del container ed esclusione totale dei nomi DNS (`excluded;DNS:""`), **sul deploy Proxmox su IP lo sblocco biometrico WebAuthn PRF è automaticamente disabilitato** (non basta aggiungere un DNS locale riusando la CA corrente) e degrada con grazia a Passphrase (con autofill Password Manager) + PIN locale. La biometria WebAuthn PRF resta attiva su `localhost`, su Vercel e su un eventuale futuro dominio HTTPS con certificati pubblici ACME / Let's Encrypt (vedi [sicurezza.md](./sicurezza.md) §2.1 e [deploy/proxmox/README.md](../../deploy/proxmox/README.md)), oppure previa estensione esplicita di `make-cert.sh`.
+   - Le intestazioni introdotte da `PKT-14` in [`deploy/proxmox/nginx/pocketly.conf`](../../deploy/proxmox/nginx/pocketly.conf) e [`vercel.json`](../../vercel.json) (`Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()` e `Content-Security-Policy` con `form-action 'self'`) **non** bloccano WebAuthn PRF `platform` né i password manager sui form descritti sopra.
 
 ---
 
@@ -180,7 +189,7 @@ Il modello a **Master Password unica** rende Pocketly compatibile con Apple Pass
 In sostituzione della chiave statica `serverKey` salvata in IndexedDB:
 - **Refresh Token opaco (256 bit casuali):** emesso dal server in un cookie `HttpOnly; Secure; SameSite=Strict; Path=/api/auth` (durata 30 giorni sliding). Sul server è memorizzato solo `SHA-256(refreshToken)` nella tabella `sessions`.
   - **Rotazione e rilevamento furto:** ogni chiamata a `POST /api/auth/refresh` invalida il vecchio refresh token e ne emette uno nuovo nella stessa `token_family`. Se un refresh token già speso viene ripresentato, il server revoca l'intera `token_family` (protezione contro clonazione del cookie).
-  - **Protezione CSRF su `/api/auth/refresh` e `/api/auth/logout`:** oltre a `SameSite=Strict`, il server verifica la presenza dell'header personalizzato `X-Pocketly-Client: 1` e la corrispondenza dell'header `Origin` con `Host`.
+  - **Protezione CSRF su `/api/auth/refresh` e `/api/auth/logout`:** oltre a `SameSite=Strict`, il server verifica la presenza dell'header personalizzato `X-Pocketly-Client: 1` e la corrispondenza dell'header `Origin` con `Host`. Poiché `PKT-14` imposta `Referrer-Policy: no-referrer`, l'header `Referer` è sempre assente mentre `Origin` viene inviato sulle `POST` same-origin: il server verifica **esclusivamente `Origin` vs `Host`** (senza mai fare fallback su `Referer`) e Nginx in `location /api/` deve usare `proxy_set_header Host $http_host;` così eventuali porte non standard coincidono con `Origin`.
 - **Access Token breve (15 minuti):** tenuto esclusivamente in **RAM** (`useAuthStore`), inviato come `Authorization: Bearer <accessToken>` verso `/api/vaults/*`, `/api/sessions/*`, `/api/admin/*`. Firmato con `HMAC-SHA256` (`POCKETLY_TOKEN_SECRET`), con verifica di una cache in memoria delle sessioni revocate così che **`DELETE /api/sessions/{id}` revochi immediatamente un telefono perso o rubato** senza attendere la scadenza dei 15 minuti.
 - **Compatibilità offline-first:** offline l'app lavora normalmente sui dati locali senza chiamare `/api/auth/refresh`; al ritorno della rete rinnova l'Access Token in modo trasparente tramite il cookie `HttpOnly` e riprende la sincronizzazione e la pianificazione Web Push.
 
@@ -231,6 +240,7 @@ Un singolo database `POCKETLY_DATA_DIR/pocketly.db` gestito con `sqlite3` della 
 - Se l'utente partecipa a un solo vault (personale), la UI non mostra alcun selettore aggiuntivo (zero complessità per l'utente singolo).
 - Se l'utente partecipa a più vault (es. *Personale* + *Casa/Famiglia*), un selettore compatto consente di cambiare archivio attivo.
 - In IndexedDB le chiavi vengono namespaced per archivio (`finance-data:<vaultId>`, `sync-config:<vaultId>`), mantenendo `'finance-data'` come chiave di default/migrazione trasparente per l'archivio locale preesistente.
+- Va inoltre allineato [`public/push-worker.js`](../../public/push-worker.js): con il multi-vault, la chiave `'notifications-shown'` (o l'identificativo dei promemoria prefissato per `vaultId`) deve isolare lo stato tra archivi, mantenendo ogni URL di destinazione compatibile con `safeAppPath`.
 
 ---
 
@@ -245,7 +255,8 @@ Un singolo database `POCKETLY_DATA_DIR/pocketly.db` gestito con `sqlite3` della 
 
 ### 6.2 Hardening, Rate Limiting e Coordinamento con `PKT-14` / `PKT-18`
 - **Rate limiting a doppio asse:** estendere `Failures` in [`server/main.py`](../../server/main.py) con contatori separati per IP (`X-Real-IP`, fidato solo su loopback `127.0.0.1`) e per `username` su `/api/auth/login`, `/api/auth/register`, `/api/auth/recover`, integrando il pruning automatico della mappa in memoria già specificato in [scalabilita.md](./scalabilita.md) §4.1.
-- **Nginx (`deploy/proxmox/nginx/pocketly.conf`):** preservare `Set-Cookie`, `Host` e `Origin` nel blocco `location /api/`; aggiungere header di sicurezza (`Strict-Transport-Security`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Content-Security-Policy` base) in coordinamento con l'audit **PKT-14**.
+- **Nginx (`deploy/proxmox/nginx/pocketly.conf`):** `PKT-14` ha già introdotto su Nginx e [`vercel.json`](../../vercel.json) `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy: same-origin` e `server_tokens off`, escludendo **HSTS su IP** ([sicurezza.md](./sicurezza.md) §2.2; HSTS resta applicabile solo su un futuro dominio pubblico). Gli interventi di `PKT-25` in `pocketly.conf` si limitano quindi a `location /api/`: usare `proxy_set_header Host $http_host;`, preservare il passaggio trasparente di `Origin`, `Cookie` e `Set-Cookie`, e mantenere gli `add_header` locali (`X-Content-Type-Options "nosniff" always`, `Cache-Control "no-store" always`, ricordando che Nginx non eredita gli `add_header` del blocco `server`).
+- **Hardening Web Push preservato (`PKT-14`):** nella migrazione a SQLite (`PKT-25.4`) e negli endpoint `/api/vaults/{vaultId}/push/*` (`PKT-25.5`) vanno preservate tutte le guardie introdotte in [`server/webpush.py`](../../server/webpush.py): `valid_endpoint` solo verso `https` pubblici (senza eccezioni `127.0.0.1`/`localhost`), `_NoRedirect` e log con solo `endpoint_host(endpoint)`. Inoltre, la segregazione per `vault_id` di `GET /api/vaults/{vaultId}/push/config` risolve la nota minore su `GET /api/push/config` segnalata in [sicurezza.md](./sicurezza.md) §3.
 - **Privacy nei log:** `Handler.log_message` non deve mai registrare username, token, cookie, codici invito o payload.
 - **Zero-downtime SQLite:** la migrazione dello storage server in SQLite WAL della Fase B1 realizza contemporaneamente la **Fase 3 di [scalabilita.md](./scalabilita.md)** (`PKT-18`), evitando di scrivere due backend diversi.
 
@@ -257,55 +268,56 @@ L'implementazione è tracciata nel backlog in **PKT-25** (attività ombrello) ed
 
 | Sotto-task | Fase | Ambito | Dipendenze | Coordinamento |
 |---|---|---|---|---|
-| **PKT-25.1** | A | `authCrypto.ts`, `localVault.ts`, cifratura IndexedDB at-rest (`'finance-data'` e `SyncState.base`), `finance.init()` idempotente / `resetForLock()` | — | `PKT-14` punto 3; `PKT-27` §4.2–4.3 |
-| **PKT-25.2** | A | `useAuthStore`, boot condizionato (`main.ts`, `App.vue`), auto-lock, `LockScreen.vue` e privacy screen | `PKT-25.1` | Contratti password manager (§4.3) |
-| **PKT-25.3** | A | `/impostazioni/sicurezza` (`SettingsSecuritySection.vue`) e notifiche discrete | `PKT-25.2` | Chiude e rende rilasciabile la **Fase A** |
-| **PKT-25.4** | B1 | Storage backend SQLite WAL multi-tenant (`server/db.py`) e migrazione zero-data-loss da JSON legacy | — | Realizza `PKT-18` Fase 3; `PKT-27` §4.7 |
-| **PKT-25.5** | B1 | `server/auth.py`, sessioni `HttpOnly` revocabili, API REST v2, rate limiting IP+username e CLI admin | `PKT-25.4` | `PKT-18` §4.1; dual-mode `legacy` → `accounts` |
-| **PKT-25.6** | B1 | Envelope Encryption client (`vaultDEK`, Recovery Key), policy robustezza Master Password e client API auth/sync/push | `PKT-25.1`, `PKT-25.5` | `PKT-14` punto 4; `PKT-18` §4.4; `PKT-27` §4.2 |
-| **PKT-25.7** | B1 | UI Account (login, registrazione 2-step, Recovery Key, cambio password, dispositivi, admin), migrazione guidata legacy e deploy Proxmox | `PKT-25.3`, `PKT-25.6` | `PKT-14` punto 4 + header Nginx; chiude la **Fase B1** |
+| **PKT-25.1** | A | `authCrypto.ts` (riuso `base64.ts`), `localVault.ts`, cifratura IndexedDB at-rest (`'finance-data'` e `{ serverKey, state }` in `'sync-config'`), `finance.resetForLock()` sopra `dispose()` e check host IP | — | `PKT-14` punto 3; `PKT-27` Fase 1 già unita (`base64.ts`, `finance.init()`/`dispose()`) |
+| **PKT-25.2** | A | `useAuthStore`, boot condizionato (`main.ts`, `App.vue`), coda `POCKETLY_NAVIGATE` da locked, `notifications.cleanup()`, auto-lock, `LockScreen.vue` e privacy screen | `PKT-25.1` | Contratti password manager (§4.3); `push-worker.js` `safeAppPath` (`PKT-14`) |
+| **PKT-25.3** | A | `/impostazioni/sicurezza` (`SettingsSecuritySection.vue`), degradazione WebAuthn PRF su IP Proxmox e notifiche discrete | `PKT-25.2` | `make-cert.sh` (`excluded;DNS:""`); chiude e rende rilasciabile la **Fase A** |
+| **PKT-25.4** | B1 | Storage backend SQLite WAL multi-tenant (`server/db.py`), migrazione zero-data-loss da JSON legacy e preservazione hardening push | — | Realizza `PKT-18` Fase 3; `PKT-14` (`webpush.py`); `PKT-27` §4.7 |
+| **PKT-25.5** | B1 | `server/auth.py`, sessioni `HttpOnly` revocabili, CSRF solo `Origin` vs `Host`, API REST v2, isolamento `push/config` per `vault_id`, rate limiting IP+username e CLI admin | `PKT-25.4` | `PKT-14` (`Referrer-Policy`, `webpush.py`); `PKT-18` §4.1; dual-mode `legacy` → `accounts` |
+| **PKT-25.6** | B1 | Envelope Encryption client (`vaultDEK`, Recovery Key), policy Master Password ≥ 12 caratteri + robustezza e client API auth/sync/push (riuso `http.ts`) | `PKT-25.1`, `PKT-25.5` | `PKT-14` punto 4; `PKT-18` §4.4; `PKT-27` Fase 1 (`http.ts`) |
+| **PKT-25.7** | B1 | UI Account (login, registrazione 2-step, Recovery Key `@media print`/Blob, cambio password, dispositivi, admin), migrazione guidata legacy e deploy Proxmox (`$http_host`) | `PKT-25.3`, `PKT-25.6` | `PKT-14` punto 4 + CSP/COOP + Nginx (no HSTS su IP); chiude la **Fase B1** |
 | **PKT-25.8** | B2 | Crittografia condivisione ECDH P-256, Safety Fingerprint e API membri/inviti con rotazione `key_version + 1` | `PKT-25.7` | *Forward secrecy* su rimozione membro |
-| **PKT-25.9** | B2 | Storage IndexedDB namespaced per `vaultId`, selettore archivio (solo con ≥ 2 vault) e UI condivisione famiglia | `PKT-25.8` | Chiude la **Fase B2** e `PKT-25` |
+| **PKT-25.9** | B2 | Storage IndexedDB namespaced per `vaultId`, allineamento `push-worker.js`, selettore archivio (solo con ≥ 2 vault) e UI condivisione famiglia | `PKT-25.8` | Chiude la **Fase B2** e `PKT-25` |
 
 ### Fase A — Blocco Locale dell'App e Cifratura IndexedDB At-Rest (Solo Frontend)
-*Zero impatti sul server; rilasciabile subito, funziona offline e su Vercel. Risolve il punto 3 di `PKT-14` (`PKT-25.1` → `PKT-25.3`).*
+*Zero impatti sul server; rilasciabile subito, funziona offline e su Vercel. Risolve integralmente il punto 3 di `PKT-14` (`PKT-25.1` → `PKT-25.3`).*
 - **`PKT-25.1` (Crypto & IndexedDB at-rest):**
-  - `src/services/authCrypto.ts`: helper Web Crypto (`PBKDF2`, `HKDF` separazione domini, wrap/unwrap AES-256-GCM, WebAuthn PRF).
-  - `src/services/localVault.ts`: cifratura/decifratura at-rest di `EncryptedLocalRecord` (`'finance-data'` e `SyncState.base`).
-  - Aggiornamento `src/services/storage.ts` (integrazione opzionale `localVault` dentro `deviceDataStore`, preservando `readStoredDataRaw`), `src/stores/sync.ts` (cifratura `SyncState.base`) e `src/stores/finance.ts` (`init()` idempotente + `resetForLock()`).
-  - Test: `authCrypto.test.ts`, `localVault.test.ts`, test storage/corruzione e idempotenza `finance.ts`.
+  - `src/services/authCrypto.ts`: helper Web Crypto (`PBKDF2`, `HKDF` separazione domini, wrap/unwrap AES-256-GCM, WebAuthn PRF con rilevazione host IPv4/IPv6), riusando [`src/utils/base64.ts`](../../src/utils/base64.ts) già introdotto da `PKT-27` Fase 1.
+  - `src/services/localVault.ts`: cifratura/decifratura at-rest di `EncryptedLocalRecord` (`'finance-data'` e `{ serverKey, state }` in `'sync-config'`).
+  - Aggiornamento `src/services/storage.ts` (integrazione opzionale `localVault` dentro `deviceDataStore`, preservando `readStoredDataRaw`), `src/stores/sync.ts` (cifratura `{ serverKey, state }`, inclusa `SyncState.base`) e `src/stores/finance.ts` (`resetForLock()` sopra `finance.dispose()`, azzerando `data` in RAM; `init()` idempotente e `dispose()` sono già disponibili da `PKT-27` Fase 1).
+  - Test: `authCrypto.test.ts`, `localVault.test.ts`, test storage/corruzione, test cifratura `'sync-config'` e `resetForLock()` di `finance.ts`.
 - **`PKT-25.2` (Store auth, boot, auto-lock e `LockScreen`):**
-  - `src/stores/auth.ts`: stato `locked`, `localLockEnabled`, `unlock()`, `lock()`, auto-lock timer e gestione wrapper (passphrase / WebAuthn PRF / PIN con limite 5 tentativi).
+  - `src/stores/auth.ts`: stato `locked`, `localLockEnabled`, `unlock()`, `lock()` (che chiama anche `notifications.cleanup()`), auto-lock timer e gestione wrapper (passphrase / WebAuthn PRF / PIN con limite 5 tentativi).
   - `src/components/LockScreen.vue`: schermata di sblocco accessibile (6 combinazioni piattaforma × tema, contratti HTML password manager, campo PIN isolato) + privacy overlay.
-  - Aggiornamento `src/main.ts` e `src/App.vue` (boot condizionato a `auth.locked` + privacy screen), `src/i18n/it.ts` e `src/i18n/en.ts`.
-  - Test: `stores/auth.test.ts` (lock/unlock, limite tentativi PIN, auto-lock, azzeramento RAM).
+  - Aggiornamento `src/main.ts` e `src/App.vue` (boot condizionato a `auth.locked`, accodamento di `POCKETLY_NAVIGATE` proveniente da `push-worker.js` `safeAppPath` finché `locked === true`, + privacy screen), `src/i18n/it.ts` e `src/i18n/en.ts`.
+  - Test: `stores/auth.test.ts` (lock/unlock, limite tentativi PIN, auto-lock, azzeramento RAM, coda navigazione push).
 - **`PKT-25.3` (Impostazioni Sicurezza e notifiche discrete):**
-  - `src/components/settings/SettingsSecuritySection.vue`: pannello Impostazioni → Sicurezza (`/impostazioni/sicurezza`) registrato in `src/utils/settingsSections.ts`, `src/router/index.ts`, `src/views/SettingsView.vue` e `src/components/settings/SettingsIndex.vue`.
+  - `src/components/settings/SettingsSecuritySection.vue`: pannello Impostazioni → Sicurezza (`/impostazioni/sicurezza`) registrato in `src/utils/settingsSections.ts`, `src/router/index.ts`, `src/views/SettingsView.vue` e `src/components/settings/SettingsIndex.vue`; gestione chiara della non disponibilità WebAuthn PRF su IP Proxmox (`make-cert.sh` con `excluded;DNS:""`) e migrazione chiaro ↔ cifrato di `'finance-data'` e `'sync-config'`.
   - Aggiornamento `src/stores/notifications.ts`, `src/domain/notifications.ts` e `src/components/NotificationSettings.vue` per l'opzione notifiche discrete (`discreet`).
 
 ### Fase B1 — Account Zero-Knowledge, Sessioni Revocabili e Backend SQLite Multi-Utente
-*Coordina e realizza anche la Fase 3 di `PKT-18` ([scalabilita.md](./scalabilita.md) §4.5) e assorbe il punto 4 di `PKT-14` (sincronizzazione solo con account registrato + policy robustezza Master Password; `PKT-25.4` → `PKT-25.7`).*
+*Coordina e realizza anche la Fase 3 di `PKT-18` ([scalabilita.md](./scalabilita.md) §4.5) e assorbe il punto 4 di `PKT-14` (sincronizzazione solo con account registrato + minimo 12 caratteri e robustezza Master Password; `PKT-25.4` → `PKT-25.7`).*
 - **`PKT-25.4` (Backend SQLite WAL e migrazione legacy):**
-  - `server/db.py`: schema SQLite WAL (`users`, `invites`, `password_resets`, `sessions`, `vaults`, `vault_members`, `vault_invites`, `sync_state`, `sync_history`, `push_*`), migrazione zero-data-loss da JSON legacy.
+  - `server/db.py`: schema SQLite WAL (`users`, `invites`, `password_resets`, `sessions`, `vaults`, `vault_members`, `vault_invites`, `sync_state`, `sync_history`, `push_*`), migrazione zero-data-loss da JSON legacy, preservando le guardie `PKT-14` di `server/webpush.py` (`valid_endpoint` solo `https` pubblici senza `localhost`, `_NoRedirect`, `endpoint_host` nei log).
 - **`PKT-25.5` (Motore auth backend, API v2 e CLI admin):**
-  - `server/auth.py`: `scrypt`, salt sintetico anti-enumerazione, HMAC access token + cache revoca immediata, cookie `HttpOnly` refresh rotation + detection reuse, rate limiting per IP + username.
-  - `server/main.py` e `server/cli.py`: nuovi endpoint `/api/auth/*`, `/api/sessions/*`, `/api/admin/*`, `/api/vaults/{vaultId}/sync`, `/api/vaults/{vaultId}/push/*`, modalità dual-mode `legacy`/`accounts` (`410 Gone` a migrazione completata) e CLI bootstrap admin/inviti.
-  - `server/test_main.py` (e test dedicati auth/db): copertura completa di login, anti-enumerazione, refresh rotation + reuse revocation, revoca immediata sessione, isolamento tra vault, migrazione legacy.
+  - `server/auth.py`: `scrypt`, salt sintetico anti-enumerazione, HMAC access token + cache revoca immediata, cookie `HttpOnly` refresh rotation + detection reuse, protezione CSRF solo su `Origin` vs `Host` (mai `Referer` per via di `Referrer-Policy: no-referrer`) + `X-Pocketly-Client: 1`, rate limiting per IP + username.
+  - `server/main.py` e `server/cli.py`: nuovi endpoint `/api/auth/*`, `/api/sessions/*`, `/api/admin/*`, `/api/vaults/{vaultId}/sync`, `/api/vaults/{vaultId}/push/*` (con `push/config` isolato per `vault_id` e guardie `webpush.py` preservate), modalità dual-mode `legacy`/`accounts` (`410 Gone` a migrazione completata) e CLI bootstrap admin/inviti.
+  - `server/test_main.py` (e test dedicati auth/db): copertura completa di login, anti-enumerazione, refresh rotation + reuse revocation, CSRF `Origin` vs `Host`, revoca immediata sessione, isolamento tra vault (sync e push con endpoint `https://` pubblici + sender mockato), migrazione legacy.
 - **`PKT-25.6` (Envelope Encryption client e API layer):**
-  - Estensione `src/services/authCrypto.ts` e `src/services/backupCrypto.ts` (`authKey` ⊥ `masterEncKey`, `vaultDEK` v2, Recovery Key, policy lunghezza minima e robustezza Master Password).
-  - `src/services/auth/api.ts`: client REST per `/api/auth/*`, `/api/sessions/*`, `/api/admin/*`, `/api/vaults/*` (con `credentials: 'same-origin'` e header `X-Pocketly-Client: 1`).
+  - Estensione `src/services/authCrypto.ts` e `src/services/backupCrypto.ts` (`authKey` ⊥ `masterEncKey`, `vaultDEK` v2, Recovery Key, minimo rigido 12 caratteri + policy robustezza per nuove Master Password lasciando `MIN_PASSWORD_LENGTH = 8` solo per backup/migrazione legacy v1).
+  - `src/services/auth/api.ts`: client REST per `/api/auth/*`, `/api/sessions/*`, `/api/admin/*`, `/api/vaults/*` costruito sopra [`src/services/http.ts`](../../src/services/http.ts) (`createHttpClient`, già introdotto da `PKT-27` Fase 1) con `credentials: 'same-origin'` e header `X-Pocketly-Client: 1`.
   - `src/services/sync/api.ts`, `src/services/sync/engine.ts`, `src/services/notifications/api.ts`, `src/stores/auth.ts`, `src/stores/sync.ts`, `src/stores/notifications.ts`: supporto `/api/vaults/{vaultId}/*` e refresh automatico su `401` con Access Token in RAM.
 - **`PKT-25.7` (UI Account e Deploy Proxmox):**
-  - UI Account/Login/Registrazione 2-step (piena compatibilità password manager), Recovery Key, Cambio Master Password, Gestione Dispositivi collegati, migrazione guidata legacy e pannello Inviti Admin dentro `/impostazioni/sicurezza` e `SyncSettings.vue`.
-  - Deploy (`deploy/proxmox/`): aggiornamento `install-sync.sh`, `pocketly-sync.service`, `nginx/pocketly.conf` e documentazione `deploy.md`.
+  - UI Account/Login/Registrazione 2-step (piena compatibilità password manager), Recovery Key con copia, download `Blob` `.txt` e stampa in-page `@media print` (compatibile con CSP `script-src 'self'` e COOP `same-origin` di `PKT-14`), Cambio Master Password, Gestione Dispositivi collegati, migrazione guidata legacy e pannello Inviti Admin dentro `/impostazioni/sicurezza` e `SyncSettings.vue`.
+  - Deploy (`deploy/proxmox/`): aggiornamento `install-sync.sh`, `pocketly-sync.service`, `nginx/pocketly.conf` (`proxy_set_header Host $http_host;` in `location /api/` preservando gli `add_header` di `PKT-14`, senza HSTS su IP) e documentazione `deploy.md`.
 
 ### Fase B2 — Archivi Condivisi Coppia/Famiglia (Zero-Knowledge ECDH P-256)
 *Dipende dalla Fase B1 (`PKT-25.8` → `PKT-25.9`).*
 - **`PKT-25.8` (Crittografia ECDH P-256 & API backend):** key-wrapping ECDH P-256 della `vaultDEK`, calcolo **Safety Fingerprint**, endpoint `/api/users/{username}/public-key`, `/api/vaults/{vaultId}/invites/*`, `DELETE /api/vaults/{vaultId}/members/{userId}` con rotazione `key_version + 1` e test end-to-end ECDH + *forward secrecy*.
-- **`PKT-25.9` (Storage Multi-Vault & UI famiglia):** chiavi IndexedDB namespaced per `vaultId`, isolamento sync/push multi-vault, creazione archivio condiviso, flusso invito con verifica Safety Fingerprint, accettazione invito, rimozione membro e selettore archivio attivo (visibile solo con ≥ 2 vault).
+- **`PKT-25.9` (Storage Multi-Vault & UI famiglia):** chiavi IndexedDB namespaced per `vaultId`, isolamento sync/push multi-vault e allineamento di [`public/push-worker.js`](../../public/push-worker.js) (`notifications-shown` e `safeAppPath`), creazione archivio condiviso, flusso invito con verifica Safety Fingerprint, accettazione invito, rimozione membro e selettore archivio attivo (visibile solo con ≥ 2 vault).
 
 ### Checklist di Verifica Finale per l'Implementazione (PKT-25)
 - `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build`, `npm run docs:check` tutti verdi.
 - Verifica manuale password manager (salvataggio, autofill, aggiornamento) su Safari/iOS Passwords, Chrome/Google Password Manager e almeno un gestore esterno (es. Bitwarden/1Password), accertandosi che il campo PIN non sovrascriva mai la Master Password.
+- Verifica con `Content-Security-Policy` e `Cross-Origin-Opener-Policy` attivi (`PKT-14`), inclusi copia/download/stampa in-page della Recovery Key, e verifica su IP Proxmox del messaggio chiaro di non disponibilità WebAuthn PRF con fallback fluido a Passphrase/PIN.
 - Verifica visiva di `LockScreen`, modali login/registrazione e `/impostazioni/sicurezza` su tutte le **6 combinazioni piattaforma × tema** (`ios` / `android` / `desktop` × `light` / `dark`) usando esclusivamente i gettoni semantici di `src/style.css`.
 - Aggiornamento contestuale di `docs/riferimento/mappa-codice.md`, `docs/architettura/dati-e-sincronizzazione.md`, `docs/architettura/backend.md`, `docs/architettura/deploy.md`, `docs/architettura/frontend.md` e `docs/guide/test-utente.md`.

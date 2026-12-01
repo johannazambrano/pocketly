@@ -4,6 +4,8 @@ source-files:
   - src/domain/merge.ts
   - src/domain/savings.ts
   - src/services/storage.ts
+  - src/services/authCrypto.ts
+  - src/services/localVault.ts
   - src/services/backupCrypto.ts
   - src/services/sync/api.ts
   - src/services/http.ts
@@ -14,7 +16,7 @@ source-files:
   - src/services/xlsx/zipWriter.ts
   - src/stores/finance.ts
   - src/stores/sync.ts
-verified: 2026-11-26
+verified: 2026-11-30
 ---
 
 # Architettura Dati e Sincronizzazione
@@ -45,6 +47,7 @@ Tutti i dati dell'applicazione sono raggruppati nell'interfaccia [`FinanceData`]
 La persistenza avviene tramite il modulo [`src/services/storage.ts`](../../src/services/storage.ts):
 - L'interfaccia `DataStore` espone `load()` e `save(data: FinanceData)`.
 - L'implementazione predefinita `deviceDataStore` salva l'intero oggetto JSON in IndexedDB sotto la chiave `'finance-data'` (costante `DATA_KEY`) tramite la libreria `idb-keyval`. Se la chiave è vuota, `load()` prova a recuperare i dati del vecchio prototipo da `localStorage` (`LEGACY_LOCALSTORAGE_KEYS`). Se i dati ci sono ma `parseBackup` non li legge, `load()` lancia l'errore e lo store non scrive niente sopra (`finance.loadError`, vedi [frontend.md](./frontend.md)); `readStoredDataRaw()` li restituisce così come sono per scaricarli.
+- **Cifratura opzionale at-rest (`src/services/localVault.ts`, `src/services/authCrypto.ts`):** quando in RAM è impostata una chiave locale (`setLocalVaultKey`, derivata o sbloccata con `authCrypto`), `deviceDataStore` cifra trasparentemente `'finance-data'` in un record `EncryptedLocalRecord` (`AES-256-GCM`, `AAD = "pocketly-local-v1:finance-data"`) e `useSyncStore` cifra in `EncryptedSyncConfigRecord` la coppia `{ serverKey, state }` (inclusa quindi `SyncState.base`) con `AAD = "pocketly-local-v1:sync-config"`, lasciando fuori solo `key: DerivedKey` non estraibile. Se `'finance-data'` è cifrato ma la chiave non è in RAM, `deviceDataStore.load()` solleva `LocalVaultLockedError` senza toccare IndexedDB; se il record è corrotto solleva `LocalVaultDecryptError` o `LocalVaultFormatError`, lasciando intatto `readStoredDataRaw()`; `NewerFormatError` viene preservata anche attraverso il record cifrato. `migrateLocalStorageToEncrypted` e `migrateLocalStorageToPlaintext` convertono atomicamente (con `setMany`) entrambe le chiavi tra chiaro e cifrato. `useSyncStore` espone inoltre `pauseForLock()` per fermare listener, intervallo, watcher e azzerare `serverKey` e `SyncState.base` in RAM senza cancellare IndexedDB.
 - Gli store per preferenze locali del dispositivo utilizzano chiavi separate su `idb-keyval`: `'sync-config'` (`stores/sync.ts`), `'notification-config'` e `'notifications-shown'` (`stores/notifications.ts`), `'backup-meta'` (`stores/backup.ts`). In questo modo la configurazione del dispositivo non si confonde con i dati finanziari condivisi.
 - Prima di ogni scrittura in IndexedDB i dati passano da `clonePlain` ([`src/utils/clone.ts`](../../src/utils/clone.ts)), che toglie i proxy reattivi di Vue.
 

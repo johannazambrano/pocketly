@@ -166,4 +166,42 @@ describe('ciclo di vita: init una volta sola e dispose', () => {
     const savedTags = vi.mocked(set).mock.calls.map(([, value]) => ((value as { tags?: { name: string }[] }).tags ?? []).map((t) => t.name))
     expect(savedTags.some((names) => names.includes('Nuovo'))).toBe(true)
   })
+
+  it('resetForLock salva le modifiche pendenti, azzera data in RAM senza sovrascrivere IndexedDB e permette un nuovo init', async () => {
+    const finance = useFinanceStore()
+    await finance.init('it')
+    const initialCategoriesCount = finance.data.categories.length
+    expect(initialCategoriesCount).toBeGreaterThan(0)
+
+    finance.addTag('tags', 'Tag prima del blocco')
+    await new Promise((r) => setTimeout(r, 0))
+    writes.length = 0
+
+    await finance.resetForLock()
+
+    // Le modifiche in sospeso sono state salvate prima dell'azzeramento in RAM
+    expect(writes).toEqual(['finance-data'])
+    expect(finance.ready).toBe(false)
+    expect(finance.loadError).toBe(false)
+    expect(finance.saveError).toBe(false)
+    expect(finance.data.categories).toEqual([])
+    expect(finance.data.tags).toEqual([])
+    expect(finance.data.oneTimeExpenses).toEqual([])
+    expect(doc.removeEventListener).toHaveBeenCalledWith('visibilitychange', doc.addEventListener.mock.calls[0]![1])
+
+    // L'archivio su IndexedDB non è stato svuotato dal reset in RAM
+    const persisted = stored.get('finance-data') as { categories: unknown[]; tags: { name: string }[] }
+    expect(persisted.categories).toHaveLength(initialCategoriesCount)
+    expect(persisted.tags.map((t) => t.name)).toContain('Tag prima del blocco')
+
+    // Nessun salvataggio ulteriore neanche dopo l'attesa del debounce
+    writes.length = 0
+    await new Promise((r) => setTimeout(r, 400))
+    expect(writes).toEqual([])
+
+    // Un nuovo init ricarica regolarmente i dati salvati
+    await finance.init('it')
+    expect(finance.ready).toBe(true)
+    expect(finance.data.tags.map((t) => t.name)).toContain('Tag prima del blocco')
+  })
 })

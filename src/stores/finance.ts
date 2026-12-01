@@ -138,6 +138,14 @@ export const useFinanceStore = defineStore('finance', () => {
     ready.value = false
   }
 
+  /** Azzeramento completo dello store al blocco dell'app: salva prima le pendenze, poi svuota `data` in RAM. */
+  async function resetForLock() {
+    await dispose()
+    data.value = createEmptyData()
+    loadError.value = false
+    saveError.value = false
+  }
+
   function replaceAll(next: FinanceData) {
     data.value = next
     selectedYear.value = new Date().getFullYear()
@@ -575,6 +583,7 @@ export const useFinanceStore = defineStore('finance', () => {
     incomesFiltered,
     init,
     dispose,
+    resetForLock,
     flush,
     replaceAll,
     applySynced,

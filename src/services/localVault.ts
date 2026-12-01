@@ -1,0 +1,277 @@
+/**
+ * Cifratura AES-256-GCM at-rest per i dati sensibili salvati in IndexedDB
+ * (`'finance-data'` e `{ serverKey, state }` dentro `'sync-config'`).
+ * Gestisce il detentore in RAM della chiave attiva (`localDataKey`) e le migrazioni
+ * atomiche chiaro <-> cifrato senza dipendenze esterne.
+ */
+import * as idb from 'idb-keyval'
+import type { SyncState } from '@/services/sync/engine'
+import { base64ToBytes, bytesToBase64 } from '@/utils/base64'
+import { clonePlain } from '@/utils/clone'
+import { IV_BYTES, randomBytes } from './authCrypto'
+import { CryptoUnavailableError, isCryptoAvailable, type DerivedKey } from './backupCrypto'
+
+export const FINANCE_DATA_KEY = 'finance-data'
+export const SYNC_CONFIG_KEY = 'sync-config'
+
+export const LOCAL_ENCRYPTED_FORMAT = 'pocketly-local-encrypted'
+export const LOCAL_ENCRYPTED_VERSION = 1
+export const LOCAL_SYNC_CONFIG_FORMAT = 'pocketly-local-encrypted-sync-config'
+
+export const LOCAL_VAULT_AAD = {
+  financeData: 'pocketly-local-v1:finance-data',
+  syncConfig: 'pocketly-local-v1:sync-config',
+} as const
+
+export interface EncryptedLocalRecord {
+  format: typeof LOCAL_ENCRYPTED_FORMAT
+  version: typeof LOCAL_ENCRYPTED_VERSION
+  iv: string
+  data: string
+}
+
+export interface SyncConfigData {
+  serverKey: string
+  key: DerivedKey
+  state: SyncState
+}
+
+export interface EncryptedSyncConfigRecord {
+  format: typeof LOCAL_SYNC_CONFIG_FORMAT
+  version: 1
+  key: DerivedKey
+  encrypted: EncryptedLocalRecord
+}
+
+export class LocalVaultLockedError extends Error {
+  constructor() {
+    super('local vault is locked')
+    this.name = 'LocalVaultLockedError'
+  }
+}
+
+export class LocalVaultDecryptError extends Error {
+  constructor(message = 'cannot decrypt local vault record') {
+    super(message)
+    this.name = 'LocalVaultDecryptError'
+  }
+}
+
+export class LocalVaultFormatError extends Error {
+  constructor(reason: string) {
+    super(`invalid encrypted local record: ${reason}`)
+    this.name = 'LocalVaultFormatError'
+  }
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+function utf8(text: string): Uint8Array<ArrayBuffer> {
+  const encoded = encoder.encode(text)
+  const copy = new Uint8Array(encoded.length)
+  copy.set(encoded)
+  return copy
+}
+
+function isObj(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+}
+
+function assertCrypto(): void {
+  if (!isCryptoAvailable()) throw new CryptoUnavailableError()
+}
+
+function decodeBase64(text: unknown, reason: string): Uint8Array<ArrayBuffer> {
+  if (typeof text !== 'string' || !text) throw new LocalVaultFormatError(reason)
+  try {
+    return base64ToBytes(text)
+  } catch {
+    throw new LocalVaultFormatError('bad base64 encoding')
+  }
+}
+
+async function writeEntriesAtomically(entries: [IDBValidKey, unknown][]): Promise<void> {
+  if (entries.length === 0) return
+  if ('setMany' in idb && typeof idb.setMany === 'function') {
+    await idb.setMany(entries)
+    return
+  }
+  for (const [k, v] of entries) {
+    await idb.set(k, v)
+  }
+}
+
+// --- Session key in RAM ----------------------------------------------------
+
+let activeVaultKey: CryptoKey | null = null
+
+export function setLocalVaultKey(key: CryptoKey | null): void {
+  activeVaultKey = key
+}
+
+export function getLocalVaultKey(): CryptoKey | null {
+  return activeVaultKey
+}
+
+export function clearLocalVaultKey(): void {
+  activeVaultKey = null
+}
+
+export function isLocalVaultActive(): boolean {
+  return activeVaultKey !== null
+}
+
+// --- Type guards -----------------------------------------------------------
+
+export function isEncryptedLocalRecord(raw: unknown): raw is EncryptedLocalRecord {
+  return isObj(raw) && raw.format === LOCAL_ENCRYPTED_FORMAT
+}
+
+export function isEncryptedSyncConfigRecord(raw: unknown): raw is EncryptedSyncConfigRecord {
+  return isObj(raw) && raw.format === LOCAL_SYNC_CONFIG_FORMAT
+}
+
+// --- Cifratura / decifratura JSON e sync-config ----------------------------
+
+export async function encryptLocalJson(
+  value: unknown,
+  key: CryptoKey,
+  aad: string,
+): Promise<EncryptedLocalRecord> {
+  assertCrypto()
+  const iv = randomBytes(IV_BYTES)
+  const plaintext = utf8(JSON.stringify(value))
+  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: utf8(aad) }, key, plaintext)
+  return {
+    format: LOCAL_ENCRYPTED_FORMAT,
+    version: LOCAL_ENCRYPTED_VERSION,
+    iv: bytesToBase64(iv),
+    data: bytesToBase64(new Uint8Array(cipher)),
+  }
+}
+
+export async function decryptLocalJson<T = unknown>(
+  record: EncryptedLocalRecord,
+  key: CryptoKey,
+  aad: string,
+): Promise<T> {
+  assertCrypto()
+  if (!isEncryptedLocalRecord(record) || record.version !== LOCAL_ENCRYPTED_VERSION) {
+    throw new LocalVaultFormatError('unsupported format or version')
+  }
+  const iv = decodeBase64(record.iv, 'missing iv')
+  if (iv.length !== IV_BYTES) throw new LocalVaultFormatError('unexpected iv length')
+  const ciphertext = decodeBase64(record.data, 'missing data')
+  if (ciphertext.length < 16) throw new LocalVaultFormatError('ciphertext too short')
+
+  let plain: ArrayBuffer
+  try {
+    plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, additionalData: utf8(aad) }, key, ciphertext)
+  } catch {
+    throw new LocalVaultDecryptError()
+  }
+
+  try {
+    return JSON.parse(decoder.decode(plain)) as T
+  } catch {
+    throw new LocalVaultFormatError('decrypted payload is not valid JSON')
+  }
+}
+
+export async function encryptSyncConfig(
+  config: SyncConfigData,
+  localKey: CryptoKey,
+): Promise<EncryptedSyncConfigRecord> {
+  const sensitive = {
+    serverKey: config.serverKey,
+    state: clonePlain(config.state),
+  }
+  return {
+    format: LOCAL_SYNC_CONFIG_FORMAT,
+    version: 1,
+    key: config.key,
+    encrypted: await encryptLocalJson(sensitive, localKey, LOCAL_VAULT_AAD.syncConfig),
+  }
+}
+
+export async function decryptSyncConfig(
+  record: EncryptedSyncConfigRecord,
+  localKey: CryptoKey,
+): Promise<SyncConfigData> {
+  if (
+    !isEncryptedSyncConfigRecord(record) ||
+    record.version !== 1 ||
+    !isObj(record.key) ||
+    !isEncryptedLocalRecord(record.encrypted)
+  ) {
+    throw new LocalVaultFormatError('invalid encrypted sync config record')
+  }
+  const decrypted = await decryptLocalJson<unknown>(record.encrypted, localKey, LOCAL_VAULT_AAD.syncConfig)
+  if (!isObj(decrypted) || typeof decrypted.serverKey !== 'string' || !isObj(decrypted.state)) {
+    throw new LocalVaultFormatError('invalid decrypted sync config payload')
+  }
+  return {
+    serverKey: decrypted.serverKey,
+    key: record.key,
+    state: decrypted.state as unknown as SyncState,
+  }
+}
+
+// --- Migrazioni atomiche chiaro <-> cifrato --------------------------------
+
+function isPlainSyncConfig(raw: unknown): raw is SyncConfigData {
+  return isObj(raw) && typeof raw.serverKey === 'string' && isObj(raw.key) && isObj(raw.state)
+}
+
+export async function migrateLocalStorageToEncrypted(
+  key: CryptoKey,
+  extraEntries: [IDBValidKey, unknown][] = [],
+): Promise<void> {
+  const rawFinance = await idb.get<unknown>(FINANCE_DATA_KEY)
+  const rawSync = await idb.get<unknown>(SYNC_CONFIG_KEY)
+  const entries: [IDBValidKey, unknown][] = []
+
+  if (rawFinance !== undefined && rawFinance !== null) {
+    if (isEncryptedLocalRecord(rawFinance)) {
+      await decryptLocalJson<unknown>(rawFinance, key, LOCAL_VAULT_AAD.financeData)
+    } else {
+      entries.push([FINANCE_DATA_KEY, await encryptLocalJson(clonePlain(rawFinance), key, LOCAL_VAULT_AAD.financeData)])
+    }
+  }
+
+  if (rawSync !== undefined && rawSync !== null) {
+    if (isEncryptedSyncConfigRecord(rawSync)) {
+      await decryptSyncConfig(rawSync, key)
+    } else if (isPlainSyncConfig(rawSync)) {
+      entries.push([SYNC_CONFIG_KEY, await encryptSyncConfig(rawSync, key)])
+    } else {
+      throw new LocalVaultFormatError('unrecognized sync-config format during encryption migration')
+    }
+  }
+
+  entries.push(...extraEntries)
+  await writeEntriesAtomically(entries)
+}
+
+export async function migrateLocalStorageToPlaintext(
+  key: CryptoKey,
+  extraEntries: [IDBValidKey, unknown][] = [],
+): Promise<void> {
+  const rawFinance = await idb.get<unknown>(FINANCE_DATA_KEY)
+  const rawSync = await idb.get<unknown>(SYNC_CONFIG_KEY)
+  const entries: [IDBValidKey, unknown][] = []
+
+  if (rawFinance !== undefined && rawFinance !== null && isEncryptedLocalRecord(rawFinance)) {
+    const plainFinance = await decryptLocalJson<unknown>(rawFinance, key, LOCAL_VAULT_AAD.financeData)
+    entries.push([FINANCE_DATA_KEY, plainFinance])
+  }
+
+  if (rawSync !== undefined && rawSync !== null && isEncryptedSyncConfigRecord(rawSync)) {
+    const plainSync = await decryptSyncConfig(rawSync, key)
+    entries.push([SYNC_CONFIG_KEY, { ...plainSync, state: clonePlain(plainSync.state) }])
+  }
+
+  entries.push(...extraEntries)
+  await writeEntriesAtomically(entries)
+}
