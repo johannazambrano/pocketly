@@ -36,22 +36,20 @@ import json
 import logging
 import os
 import sys
-import tempfile
 import threading
 import time
-from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Optional
 
 logger = logging.getLogger('pocketly.server')
 
 try:
+    from server.db import Database, LEGACY_VAULT_ID, PushDataError, utc_now_iso
     from server.webpush import (
         PushResponse,
         endpoint_host,
-        generate_vapid_keys,
         get_vapid_subject,
         send_web_push,
         valid_aes128gcm_payload,
@@ -61,10 +59,10 @@ try:
         vapid_subject_problem,
     )
 except ImportError:
+    from db import Database, LEGACY_VAULT_ID, PushDataError, utc_now_iso  # type: ignore[no-redef]
     from webpush import (  # type: ignore[no-redef]
         PushResponse,
         endpoint_host,
-        generate_vapid_keys,
         get_vapid_subject,
         send_web_push,
         valid_aes128gcm_payload,
@@ -91,176 +89,304 @@ MAX_FAILURES = 10
 FAILURE_WINDOW_SECONDS = 15 * 60
 
 
-def write_atomic(path: Path, content: dict) -> None:
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix='.tmp-', suffix='.json')
-    try:
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(content, f, ensure_ascii=False, separators=(',', ':'))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
-
-
 class Store:
-    """Dati e versione su disco. Ogni scrittura è atomica: file temporaneo e poi rinomina."""
+    """Dati di sincronizzazione cifrati e storico versioni su SQLite WAL, isolati per `vault_id`."""
 
-    def __init__(self, data_dir: Path):
-        self.data_dir = data_dir
-        self.current = data_dir / 'current.json'
-        self.history = data_dir / 'history'
+    def __init__(self, data_dir: Path, db: Optional[Database] = None, default_vault_id: str = LEGACY_VAULT_ID):
+        self.data_dir = Path(data_dir)
+        self.db = db if db is not None else Database(self.data_dir)
+        self._owns_db = db is None
+        self.default_vault_id = default_vault_id
         self.lock = threading.Lock()
-        self.history.mkdir(parents=True, exist_ok=True)
+        self.db.migrate_legacy_sync()
 
-    def read(self) -> dict:
-        try:
-            with open(self.current, encoding='utf-8') as f:
-                return json.load(f)
-        except FileNotFoundError:
+    def read(self, vault_id: Optional[str] = None) -> dict:
+        vid = vault_id or self.default_vault_id
+        row = self.db.connection().execute(
+            'SELECT version, updated_at, payload_json FROM sync_state WHERE vault_id = ?',
+            (vid,),
+        ).fetchone()
+        if row is None:
             return {'version': 0, 'updatedAt': None, 'payload': None}
+        return {
+            'version': int(row['version']),
+            'updatedAt': row['updated_at'],
+            'payload': json.loads(row['payload_json']),
+        }
 
-    def save(self, base_version: int, payload: dict) -> tuple[bool, int]:
-        """Salva se `base_version` è l'ultima. Restituisce (salvato, versione attuale)."""
-        with self.lock:
-            current = self.read()
-            if base_version != current['version']:
-                return False, current['version']
-            if current['payload'] is not None:
-                # La versione precedente resta come copia di sicurezza: è un backup cifrato,
-                # ripristinabile dall'app con "Importa backup" e la password.
-                write_atomic(self.history / f"v{current['version']:06d}.json", current['payload'])
-                self._prune_history()
-            new = {
-                'version': current['version'] + 1,
-                'updatedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                'payload': payload,
-            }
-            write_atomic(self.current, new)
-            return True, new['version']
+    def save(self, base_version: int, payload: dict, vault_id: Optional[str] = None) -> tuple[bool, int]:
+        """Salva se `base_version` è l'ultima per il vault. Restituisce (salvato, versione attuale)."""
+        vid = vault_id or self.default_vault_id
+        payload_json = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                'SELECT version, payload_json FROM sync_state WHERE vault_id = ?',
+                (vid,),
+            ).fetchone()
+            current_version = int(row['version']) if row is not None else 0
+            if base_version != current_version:
+                return False, current_version
 
-    def _prune_history(self) -> None:
-        old = sorted(self.history.glob('v*.json'))[:-HISTORY_KEEP]
-        for p in old:
-            p.unlink(missing_ok=True)
+            self.db._ensure_vault_unlocked(conn, vid)
+            if row is not None:
+                # La versione precedente resta nello storico del vault: è un blob cifrato recuperabile in emergenza.
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO sync_history(vault_id, version, payload_json)
+                    VALUES (?, ?, ?)
+                    """,
+                    (vid, current_version, row['payload_json']),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM sync_history
+                    WHERE vault_id = ?
+                      AND version NOT IN (
+                        SELECT version FROM sync_history
+                        WHERE vault_id = ?
+                        ORDER BY version DESC
+                        LIMIT ?
+                      )
+                    """,
+                    (vid, vid, HISTORY_KEEP),
+                )
 
+            new_version = current_version + 1
+            conn.execute(
+                """
+                INSERT INTO sync_state(vault_id, version, updated_at, payload_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(vault_id) DO UPDATE SET
+                    version = excluded.version,
+                    updated_at = excluded.updated_at,
+                    payload_json = excluded.payload_json
+                """,
+                (vid, new_version, utc_now_iso(), payload_json),
+            )
+            return True, new_version
 
-class PushDataError(RuntimeError):
-    """`push.json` esiste ma non si può leggere: le notifiche restano ferme finché il file non viene sistemato."""
+    def history_versions(self, vault_id: Optional[str] = None) -> list[int]:
+        vid = vault_id or self.default_vault_id
+        rows = self.db.connection().execute(
+            'SELECT version FROM sync_history WHERE vault_id = ? ORDER BY version ASC',
+            (vid,),
+        ).fetchall()
+        return [int(row['version']) for row in rows]
+
+    def read_history(self, version: int, vault_id: Optional[str] = None) -> Optional[dict]:
+        vid = vault_id or self.default_vault_id
+        row = self.db.connection().execute(
+            'SELECT payload_json FROM sync_history WHERE vault_id = ? AND version = ?',
+            (vid, version),
+        ).fetchone()
+        return json.loads(row['payload_json']) if row is not None else None
+
+    def close(self) -> None:
+        if self._owns_db:
+            self.db.close()
 
 
 class PushStore:
-    """Sottoscrizioni Web Push e pianificazione cifrata (`aes128gcm`) su disco."""
+    """Sottoscrizioni Web Push e pianificazione cifrata (`aes128gcm`) su SQLite WAL, isolate per `vault_id`."""
 
-    def __init__(self, data_dir: Path, sender=send_web_push):
-        self.data_dir = data_dir
-        self.file = data_dir / 'push.json'
+    def __init__(
+        self,
+        data_dir: Path,
+        sender=send_web_push,
+        db: Optional[Database] = None,
+        default_vault_id: str = LEGACY_VAULT_ID,
+    ):
+        self.data_dir = Path(data_dir)
+        self.file = self.data_dir / 'push.json'
+        self.db = db if db is not None else Database(self.data_dir)
+        self._owns_db = db is None
+        self.default_vault_id = default_vault_id
         self.lock = threading.Lock()
         self.sender = sender
-        # Ultimo errore temporaneo per dispositivo: lo si scrive nel log solo quando cambia, non a ogni giro.
-        self._temp_errors: dict[str, int] = {}
-        self.data_dir.mkdir(parents=True, exist_ok=True)
+        # Ultimo errore temporaneo per (vault_id, device_id): si scrive nel log solo quando cambia.
+        self._temp_errors: dict[tuple[str, str], int] = {}
         # Un push.json rovinato ferma solo le notifiche: il server parte lo stesso, così sincronizzazione e backup
         # continuano a funzionare. Le rotte /api/push/* rispondono 503 finché il file non viene sistemato.
         try:
-            with self.lock:
-                self._ensure_initialized()
+            self.db.migrate_legacy_push()
         except PushDataError as e:
             logger.error('Notifiche ferme, la sincronizzazione continua: %s', e)
 
-    def _read_unlocked(self) -> dict:
-        if not self.file.exists():
-            data = {
-                'vapid': generate_vapid_keys(),
-                'devices': {},
-                'schedule': [],
-                'sent': {},
+    def _ensure_push_ready(self) -> dict[str, str]:
+        if self.file.exists():
+            self.db.migrate_legacy_push()
+        return self.db.ensure_vapid_keys()
+
+    def _read_unlocked(self, vault_id: Optional[str] = None) -> dict:
+        vapid = self._ensure_push_ready()
+        vid = vault_id or self.default_vault_id
+        conn = self.db.connection()
+        dev_rows = conn.execute(
+            """
+            SELECT device_id, user_id, endpoint, p256dh, auth, updated_at
+            FROM push_devices
+            WHERE vault_id = ?
+            ORDER BY updated_at ASC, device_id ASC
+            """,
+            (vid,),
+        ).fetchall()
+        devices = {
+            row['device_id']: {
+                'deviceId': row['device_id'],
+                'userId': row['user_id'],
+                'endpoint': row['endpoint'],
+                'p256dh': row['p256dh'],
+                'auth': row['auth'],
+                'updatedAt': row['updated_at'],
             }
-            write_atomic(self.file, data)
-            return data
-
-        try:
-            with open(self.file, encoding='utf-8') as f:
-                data = json.load(f)
-        except Exception as e:
-            logger.error('push.json esiste ma non è leggibile o decodificabile: %s', e)
-            raise PushDataError(f'push data file {self.file} is corrupted: {e}') from e
-
-        vapid = data.get('vapid') if isinstance(data, dict) else None
-        if (
-            not isinstance(data, dict)
-            or not isinstance(vapid, dict)
-            or not isinstance(vapid.get('publicKey'), str)
-            or not isinstance(vapid.get('d'), str)
-        ):
-            logger.error('push.json non contiene una struttura valida (manca vapid o chiavi incomplete)')
-            raise PushDataError(f'push data file {self.file} has invalid structure')
-
-        return data
-
-    def _ensure_initialized(self) -> dict:
-        return self._read_unlocked()
-
-    def config(self) -> dict:
-        with self.lock:
-            data = self._ensure_initialized()
-            devices = [
-                {
-                    'deviceId': dev['deviceId'],
-                    'p256dh': dev['p256dh'],
-                    'auth': dev['auth'],
-                }
-                for dev in data.get('devices', {}).values()
-            ]
-            return {
-                'vapidPublicKey': data['vapid']['publicKey'],
-                'devices': devices,
+            for row in dev_rows
+        }
+        sched_rows = conn.execute(
+            """
+            SELECT id, device_id, fire_at, payload
+            FROM push_schedule
+            WHERE vault_id = ?
+            ORDER BY fire_at ASC, id ASC, device_id ASC
+            """,
+            (vid,),
+        ).fetchall()
+        schedule = [
+            {
+                'id': row['id'],
+                'deviceId': row['device_id'],
+                'fireAt': int(row['fire_at']),
+                'payload': row['payload'],
             }
+            for row in sched_rows
+        ]
+        sent_rows = conn.execute(
+            'SELECT item_key, sent_at FROM push_sent WHERE vault_id = ?',
+            (vid,),
+        ).fetchall()
+        sent = {row['item_key']: int(row['sent_at']) for row in sent_rows}
+        return {
+            'vapid': vapid,
+            'devices': devices,
+            'schedule': schedule,
+            'sent': sent,
+        }
 
-    def upsert_subscription(self, device_id: str, endpoint: str, p256dh: str, auth: str) -> None:
-        with self.lock:
-            data = self._ensure_initialized()
-            devices: dict = data.setdefault('devices', {})
-            previous = devices.get(device_id)
-            if previous and (previous.get('p256dh') != p256dh or previous.get('auth') != auth):
+    def _ensure_initialized(self, vault_id: Optional[str] = None) -> dict:
+        return self._read_unlocked(vault_id)
+
+    def config(self, vault_id: Optional[str] = None) -> dict:
+        vapid = self._ensure_push_ready()
+        vid = vault_id or self.default_vault_id
+        rows = self.db.connection().execute(
+            """
+            SELECT device_id, p256dh, auth
+            FROM push_devices
+            WHERE vault_id = ?
+            ORDER BY updated_at ASC, device_id ASC
+            """,
+            (vid,),
+        ).fetchall()
+        devices = [
+            {
+                'deviceId': row['device_id'],
+                'p256dh': row['p256dh'],
+                'auth': row['auth'],
+            }
+            for row in rows
+        ]
+        return {
+            'vapidPublicKey': vapid['publicKey'],
+            'devices': devices,
+        }
+
+    def upsert_subscription(
+        self,
+        device_id: str,
+        endpoint: str,
+        p256dh: str,
+        auth: str,
+        vault_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+    ) -> None:
+        self._ensure_push_ready()
+        vid = vault_id or self.default_vault_id
+        with self.db.transaction() as conn:
+            self.db._ensure_vault_unlocked(conn, vid)
+            previous = conn.execute(
+                'SELECT p256dh, auth FROM push_devices WHERE vault_id = ? AND device_id = ?',
+                (vid, device_id),
+            ).fetchone()
+            if previous is not None and (previous['p256dh'] != p256dh or previous['auth'] != auth):
                 # Chiavi nuove: le voci già in calendario sono cifrate con quelle vecchie e il dispositivo non potrebbe
                 # leggerle. Si tolgono; il dispositivo rimanda subito il calendario con le chiavi nuove.
-                data['schedule'] = [s for s in data.get('schedule', []) if s.get('deviceId') != device_id]
-            if device_id not in devices and len(devices) >= MAX_PUSH_DEVICES:
-                # Rimuove il dispositivo meno recente se si supera il limite
-                oldest = min(devices.values(), key=lambda d: d.get('updatedAt', ''))
-                devices.pop(oldest['deviceId'], None)
-            devices[device_id] = {
-                'deviceId': device_id,
-                'endpoint': endpoint,
-                'p256dh': p256dh,
-                'auth': auth,
-                'updatedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-            }
-            write_atomic(self.file, data)
+                conn.execute(
+                    'DELETE FROM push_schedule WHERE vault_id = ? AND device_id = ?',
+                    (vid, device_id),
+                )
+            if previous is None:
+                rows = conn.execute(
+                    'SELECT device_id FROM push_devices WHERE vault_id = ? ORDER BY updated_at ASC, device_id ASC',
+                    (vid,),
+                ).fetchall()
+                if len(rows) >= MAX_PUSH_DEVICES:
+                    # Rimuove il dispositivo meno recente del vault se si supera il limite
+                    oldest_id = rows[0]['device_id']
+                    conn.execute(
+                        'DELETE FROM push_devices WHERE vault_id = ? AND device_id = ?',
+                        (vid, oldest_id),
+                    )
+            conn.execute(
+                """
+                INSERT INTO push_devices(vault_id, device_id, user_id, endpoint, p256dh, auth, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(vault_id, device_id) DO UPDATE SET
+                    user_id = excluded.user_id,
+                    endpoint = excluded.endpoint,
+                    p256dh = excluded.p256dh,
+                    auth = excluded.auth,
+                    updated_at = excluded.updated_at
+                """,
+                (vid, device_id, user_id, endpoint, p256dh, auth, utc_now_iso()),
+            )
 
-    def remove_subscription(self, device_id: str) -> None:
-        with self.lock:
-            data = self._ensure_initialized()
-            devices: dict = data.get('devices', {})
-            devices.pop(device_id, None)
-            data['schedule'] = [s for s in data.get('schedule', []) if s.get('deviceId') != device_id]
-            write_atomic(self.file, data)
+    def remove_subscription(self, device_id: str, vault_id: Optional[str] = None) -> None:
+        self._ensure_push_ready()
+        vid = vault_id or self.default_vault_id
+        with self.db.transaction() as conn:
+            conn.execute(
+                'DELETE FROM push_schedule WHERE vault_id = ? AND device_id = ?',
+                (vid, device_id),
+            )
+            conn.execute(
+                'DELETE FROM push_devices WHERE vault_id = ? AND device_id = ?',
+                (vid, device_id),
+            )
 
-    def replace_schedule(self, items: list[dict]) -> int:
+    def replace_schedule(self, items: list[dict], vault_id: Optional[str] = None) -> int:
+        self._ensure_push_ready()
+        vid = vault_id or self.default_vault_id
         now_ts = int(time.time())
-        with self.lock:
-            data = self._ensure_initialized()
-            devices: dict = data.get('devices', {})
-            sent: dict = data.setdefault('sent', {})
-            # Ripulisce lo storico degli invii più vecchi di 30 giorni
-            cutoff = now_ts - SENT_RETENTION_SECONDS
-            data['sent'] = {k: ts for k, ts in sent.items() if isinstance(ts, int) and ts >= cutoff}
-            sent = data['sent']
+        cutoff = now_ts - SENT_RETENTION_SECONDS
+        with self.db.transaction() as conn:
+            self.db._ensure_vault_unlocked(conn, vid)
+            conn.execute(
+                'DELETE FROM push_sent WHERE vault_id = ? AND sent_at < ?',
+                (vid, cutoff),
+            )
+            devices = {
+                row['device_id']
+                for row in conn.execute(
+                    'SELECT device_id FROM push_devices WHERE vault_id = ?',
+                    (vid,),
+                ).fetchall()
+            }
+            sent = {
+                row['item_key']
+                for row in conn.execute(
+                    'SELECT item_key FROM push_sent WHERE vault_id = ?',
+                    (vid,),
+                ).fetchall()
+            }
 
             seen: set[str] = set()
             valid_items: list[dict] = []
@@ -278,37 +404,56 @@ class PushStore:
                     'payload': item['payload'],
                 })
 
-            # Conserva le voci dovute recentemente (ultime 24h) ancora in attesa di dispatch o in fase di retry
+            existing_rows = conn.execute(
+                'SELECT id, device_id, fire_at, payload FROM push_schedule WHERE vault_id = ?',
+                (vid,),
+            ).fetchall()
             existing_pending = [
-                s
-                for s in data.get('schedule', [])
-                if s.get('deviceId') in devices
-                and f"{s.get('id')}@{s.get('deviceId')}" not in sent
-                and f"{s.get('id')}@{s.get('deviceId')}" not in seen
-                and s.get('fireAt', 0) <= now_ts
-                and now_ts - s.get('fireAt', 0) <= PUSH_RETRY_WINDOW_SECONDS
+                {
+                    'id': row['id'],
+                    'deviceId': row['device_id'],
+                    'fireAt': int(row['fire_at']),
+                    'payload': row['payload'],
+                }
+                for row in existing_rows
+                if row['device_id'] in devices
+                and f"{row['id']}@{row['device_id']}" not in sent
+                and f"{row['id']}@{row['device_id']}" not in seen
+                and int(row['fire_at']) <= now_ts
+                and now_ts - int(row['fire_at']) <= PUSH_RETRY_WINDOW_SECONDS
             ]
 
             combined = existing_pending + valid_items
             combined.sort(key=lambda s: s.get('fireAt', 0))
-            data['schedule'] = combined[:MAX_PUSH_SCHEDULE]
-            write_atomic(self.file, data)
+            combined = combined[:MAX_PUSH_SCHEDULE]
+
+            conn.execute('DELETE FROM push_schedule WHERE vault_id = ?', (vid,))
+            conn.executemany(
+                """
+                INSERT INTO push_schedule(vault_id, id, device_id, fire_at, payload)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                [(vid, s['id'], s['deviceId'], s['fireAt'], s['payload']) for s in combined],
+            )
             return len(valid_items)
 
-    def send_test(self, device_id: str, payload: str) -> Optional[int]:
-        with self.lock:
-            data = self._ensure_initialized()
-            dev = data.get('devices', {}).get(device_id)
-            vapid = data['vapid']
-        if not dev:
+    def send_test(self, device_id: str, payload: str, vault_id: Optional[str] = None) -> Optional[int]:
+        vapid = self._ensure_push_ready()
+        vid = vault_id or self.default_vault_id
+        row = self.db.connection().execute(
+            'SELECT endpoint FROM push_devices WHERE vault_id = ? AND device_id = ?',
+            (vid, device_id),
+        ).fetchone()
+        if row is None:
             return None
+        endpoint = row['endpoint']
         try:
-            status = self.sender(dev['endpoint'], payload, vapid, ttl=300)
+            status = self.sender(endpoint, payload, vapid, ttl=300)
         except Exception as e:
             logger.warning(
                 'Invio notifica di prova fallito con eccezione per device %s (%s): %s',
                 device_id,
-                endpoint_host(dev['endpoint']),
+                endpoint_host(endpoint),
                 e,
             )
             return PushResponse(0, str(e))
@@ -318,15 +463,15 @@ class PushStore:
             logger.warning(
                 'Invio notifica di prova fallito per device %s (%s): HTTP %d %s',
                 device_id,
-                endpoint_host(dev['endpoint']),
+                endpoint_host(endpoint),
                 status_code,
                 resp_body,
             )
         if status_code in (404, 410):
-            self.remove_subscription(device_id)
+            self.remove_subscription(device_id, vault_id=vid)
         return status
 
-    def describe_test_result(self, device_id: str, status: int) -> dict:
+    def describe_test_result(self, device_id: str, status: int, vault_id: Optional[str] = None) -> dict:
         """
         La risposta di /api/push/test: il codice del servizio push e, se l'invio non è riuscito, il motivo che il servizio
         ha dato (il campo `reason` del suo JSON, per esempio "BadJwtToken" di Apple, o il testo accorciato) e quale
@@ -349,100 +494,136 @@ class PushStore:
                 reason = body
         if reason:
             result['reason'] = reason[:200]
-        with self.lock:
-            dev = self._ensure_initialized().get('devices', {}).get(device_id)
-        if dev:
-            result['service'] = endpoint_host(dev['endpoint'])
+        vid = vault_id or self.default_vault_id
+        row = self.db.connection().execute(
+            'SELECT endpoint FROM push_devices WHERE vault_id = ? AND device_id = ?',
+            (vid, device_id),
+        ).fetchone()
+        if row is not None:
+            result['service'] = endpoint_host(row['endpoint'])
         return result
 
-    def dispatch_due(self, now_ts: Optional[int] = None) -> int:
+    def dispatch_due(self, now_ts: Optional[int] = None, vault_id: Optional[str] = None) -> int:
         """Invia i promemoria scaduti (`fireAt <= now_ts`). Restituisce il numero di invii riusciti."""
+        vapid = self._ensure_push_ready()
         now = int(time.time()) if now_ts is None else now_ts
-        with self.lock:
-            data = self._ensure_initialized()
-            vapid = data['vapid']
-            devices: dict = dict(data.get('devices', {}))
-            schedule: list[dict] = list(data.get('schedule', []))
-            sent: dict = dict(data.get('sent', {}))
+        conn = self.db.connection()
 
-        due = [s for s in schedule if s.get('fireAt', 0) <= now]
-        if not due:
+        if vault_id is not None:
+            due_rows = conn.execute(
+                """
+                SELECT vault_id, id, device_id, fire_at, payload
+                FROM push_schedule
+                WHERE fire_at <= ? AND vault_id = ?
+                ORDER BY fire_at ASC
+                """,
+                (now, vault_id),
+            ).fetchall()
+        else:
+            due_rows = conn.execute(
+                """
+                SELECT vault_id, id, device_id, fire_at, payload
+                FROM push_schedule
+                WHERE fire_at <= ?
+                ORDER BY fire_at ASC
+                """,
+                (now,),
+            ).fetchall()
+
+        if not due_rows:
             return 0
 
-        expired_devices: set[str] = set()
-        delivered_keys: set[str] = set()
-        drop_keys: set[str] = set()
+        dev_rows = conn.execute('SELECT vault_id, device_id, endpoint FROM push_devices').fetchall()
+        devices = {(row['vault_id'], row['device_id']): row['endpoint'] for row in dev_rows}
+        sent_rows = conn.execute('SELECT vault_id, item_key FROM push_sent').fetchall()
+        sent = {(row['vault_id'], row['item_key']) for row in sent_rows}
+
+        expired_devices: set[tuple[str, str]] = set()
+        delivered_keys: set[tuple[str, str]] = set()
+        drop_rows: set[tuple[str, str, str]] = set()
         delivered_count = 0
 
-        for item in due:
-            dev_id = item['deviceId']
-            key = f"{item['id']}@{dev_id}"
-            dev = devices.get(dev_id)
-            if not dev or dev_id in expired_devices or key in sent:
-                drop_keys.add(key)
+        for item in due_rows:
+            v_id = item['vault_id']
+            rem_id = item['id']
+            dev_id = item['device_id']
+            item_key = f'{rem_id}@{dev_id}'
+            endpoint = devices.get((v_id, dev_id))
+            if not endpoint or (v_id, dev_id) in expired_devices or (v_id, item_key) in sent:
+                drop_rows.add((v_id, rem_id, dev_id))
                 continue
-            if now - int(item['fireAt']) > PUSH_RETRY_WINDOW_SECONDS:
-                drop_keys.add(key)
+            if now - int(item['fire_at']) > PUSH_RETRY_WINDOW_SECONDS:
+                drop_rows.add((v_id, rem_id, dev_id))
                 continue
 
             try:
-                status = self.sender(dev['endpoint'], item['payload'], vapid)
+                status = self.sender(endpoint, item['payload'], vapid)
             except Exception as e:
-                logger.warning('Eccezione durante invio push per %s (%s): %s', key, endpoint_host(dev['endpoint']), e)
+                logger.warning('Eccezione durante invio push per %s (%s): %s', item_key, endpoint_host(endpoint), e)
                 status = PushResponse(0, str(e))
             status_code = int(status)
+            err_key = (v_id, dev_id)
             if 200 <= status_code < 300:
-                delivered_keys.add(key)
+                delivered_keys.add((v_id, item_key))
+                drop_rows.add((v_id, rem_id, dev_id))
                 delivered_count += 1
-                self._temp_errors.pop(dev_id, None)
+                self._temp_errors.pop(err_key, None)
             elif status_code in (404, 410):
                 resp_body = getattr(status, 'body', '')
                 logger.warning(
                     'Push gateway (%s) ha risposto %d per %s: rimuovo sottoscrizione. Risposta: %s',
-                    endpoint_host(dev['endpoint']),
+                    endpoint_host(endpoint),
                     status_code,
                     dev_id,
                     resp_body,
                 )
-                expired_devices.add(dev_id)
-                drop_keys.add(key)
+                expired_devices.add(err_key)
+                drop_rows.add((v_id, rem_id, dev_id))
             elif 400 <= status_code < 500 and status_code != 429:
                 resp_body = getattr(status, 'body', '')
                 logger.warning(
                     'Push gateway ha rifiutato definitivamente il promemoria %s per %s: HTTP %d. Risposta: %s',
-                    key,
+                    item_key,
                     dev_id,
                     status_code,
                     resp_body,
                 )
-                drop_keys.add(key)
+                drop_rows.add((v_id, rem_id, dev_id))
             else:
                 # Si riprova per 24 ore: nel log basta una riga quando l'errore compare o cambia, non una ogni 30 secondi.
-                if self._temp_errors.get(dev_id) != status_code:
-                    self._temp_errors[dev_id] = status_code
+                if self._temp_errors.get(err_key) != status_code:
+                    self._temp_errors[err_key] = status_code
                     logger.warning(
                         'Errore temporaneo push gateway (%s) per %s: HTTP %d, si riprova. Risposta: %s',
-                        endpoint_host(dev['endpoint']),
+                        endpoint_host(endpoint),
                         dev_id,
                         status_code,
                         getattr(status, 'body', ''),
                     )
 
-        with self.lock:
-            data = self._ensure_initialized()
-            for dev_id in expired_devices:
-                data.get('devices', {}).pop(dev_id, None)
-            for key in delivered_keys:
-                data.setdefault('sent', {})[key] = now
-            remove_all = delivered_keys | drop_keys
-            data['schedule'] = [
-                s
-                for s in data.get('schedule', [])
-                if s.get('deviceId') not in expired_devices and f"{s['id']}@{s['deviceId']}" not in remove_all
-            ]
-            write_atomic(self.file, data)
+        if expired_devices or delivered_keys or drop_rows:
+            with self.db.transaction() as conn:
+                for v_id, dev_id in expired_devices:
+                    conn.execute(
+                        'DELETE FROM push_devices WHERE vault_id = ? AND device_id = ?',
+                        (v_id, dev_id),
+                    )
+                for v_id, item_key in delivered_keys:
+                    conn.execute(
+                        'INSERT OR IGNORE INTO push_sent(vault_id, item_key, sent_at) VALUES (?, ?, ?)',
+                        (v_id, item_key, now),
+                    )
+                for v_id, rem_id, dev_id in drop_rows:
+                    conn.execute(
+                        'DELETE FROM push_schedule WHERE vault_id = ? AND id = ? AND device_id = ?',
+                        (v_id, rem_id, dev_id),
+                    )
 
         return delivered_count
+
+    def close(self) -> None:
+        if self._owns_db:
+            self.db.close()
 
 
 class Failures:
@@ -686,6 +867,8 @@ def make_handler(store: Store, push_store: PushStore, key: str, failures: Failur
 
 
 class PocketlyHTTPServer(ThreadingHTTPServer):
+    db: Database
+    store: Store
     push_store: PushStore
     _stop_event: threading.Event
 
@@ -693,6 +876,8 @@ class PocketlyHTTPServer(ThreadingHTTPServer):
         if hasattr(self, '_stop_event'):
             self._stop_event.set()
         super().server_close()
+        if hasattr(self, 'db'):
+            self.db.close()
 
 
 def make_server(
@@ -705,9 +890,12 @@ def make_server(
 ) -> PocketlyHTTPServer:
     if len(key) < MIN_KEY_LENGTH:
         raise ValueError(f'POCKETLY_SYNC_KEY deve avere almeno {MIN_KEY_LENGTH} caratteri')
-    store = Store(data_dir)
-    push_store = PushStore(data_dir, sender=sender)
+    db = Database(data_dir)
+    store = Store(data_dir, db=db)
+    push_store = PushStore(data_dir, sender=sender, db=db)
     srv = PocketlyHTTPServer((host, port), make_handler(store, push_store, key, Failures()))
+    srv.db = db
+    srv.store = store
     srv.push_store = push_store
     srv._stop_event = threading.Event()
 

@@ -92,9 +92,12 @@ class ServerTest(unittest.TestCase):
     def test_conserva_le_versioni_precedenti(self):
         for v in range(main.HISTORY_KEEP + 3):
             self.request('PUT', '/api/sync', {'baseVersion': v, 'payload': {**PAYLOAD, 'iv': f'iv{v}'}})
-        history = sorted(p.name for p in (self.data_dir / 'history').glob('*.json'))
-        self.assertEqual(len(history), main.HISTORY_KEEP)
-        self.assertEqual(history[-1], f'v{main.HISTORY_KEEP + 2:06d}.json')
+        versions = self.server.store.history_versions()
+        self.assertEqual(len(versions), main.HISTORY_KEEP)
+        self.assertEqual(versions[0], 3)
+        self.assertEqual(versions[-1], main.HISTORY_KEEP + 2)
+        self.assertEqual(self.server.store.read_history(versions[-1])['iv'], f'iv{main.HISTORY_KEEP + 1}')
+        self.assertTrue((self.data_dir / 'pocketly.db').is_file())
         self.assertFalse(list(self.data_dir.glob('.tmp-*')))
 
     def test_percorsi_e_metodi_sconosciuti(self):

@@ -4,7 +4,7 @@
  * poi il lanciatore di Windows `py -3`. Serve a `npm run test:server`, che con `python3` scritto a mano su Windows
  * fallisce ("Python non è stato trovato").
  *
- * Uso: node scripts/python.mjs -m unittest server.test_main
+ * Uso: node scripts/python.mjs -m unittest discover -s server
  */
 import { spawnSync } from 'node:child_process'
 

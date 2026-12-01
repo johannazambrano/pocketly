@@ -193,8 +193,10 @@ Questa mappa censisce l'intero repository Pocketly (`src/`, `server/`, `scripts/
 
 | File | Responsabilità | Test | Documentazione |
 |---|---|---|---|
-| [`server/main.py`](../../server/main.py) | Server HTTP REST in Python: gestione sync atomica, rate limit, worker push dispatch | [`server/test_main.py`](../../server/test_main.py) | [backend.md](../architettura/backend.md) |
+| [`server/main.py`](../../server/main.py) | Server HTTP REST in Python: gestione sync multi-vault (`Store`), rate limit (`Failures`), worker push dispatch (`PushStore`) | [`server/test_main.py`](../../server/test_main.py) | [backend.md](../architettura/backend.md) |
+| [`server/db.py`](../../server/db.py) | Persistenza SQLite WAL multi-tenant (`Database`, schema completo `pocketly.db`, transazioni `BEGIN IMMEDIATE`, migrazione zero-data-loss da JSON legacy) | [`server/test_db.py`](../../server/test_db.py) | [backend.md](../architettura/backend.md) |
 | [`server/webpush.py`](../../server/webpush.py) | Implementazione Web Push RFC 8291/8292: curve P-256, firma ECDSA VAPID, validazione aes128gcm | [`server/test_main.py`](../../server/test_main.py) | [backend.md](../architettura/backend.md) |
+| [`server/test_db.py`](../../server/test_db.py) | Test unitari su schema WAL, vincoli FK/cascade, isolamento multi-vault, concorrenza e migrazione JSON legacy | — | [backend.md](../architettura/backend.md) |
 
 ---
 

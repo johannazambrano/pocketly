@@ -41,7 +41,7 @@ collegamento, senza ripeterne il testo.
 | PKT-25.1 | [Fase A] Primitive crittografiche client e cifratura IndexedDB at-rest | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.2 | [Fase A] Store blocco locale, auto-lock, `LockScreen` e privacy screen | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.3 | [Fase A] Impostazioni Sicurezza (`/impostazioni/sicurezza`) e notifiche discrete | fatto nel ramo, da unire | media | Jonny |
-| PKT-25.4 | [Fase B1] Storage server SQLite WAL multi-tenant e migrazione JSON legacy | da fare | media | libero |
+| PKT-25.4 | [Fase B1] Storage server SQLite WAL multi-tenant e migrazione JSON legacy | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.5 | [Fase B1] Motore auth server, sessioni `HttpOnly` revocabili, API v2 e CLI admin | da fare | media | libero |
 | PKT-25.6 | [Fase B1] Envelope Encryption client (`vaultDEK`, Recovery Key), policy password e client API | da fare | media | libero |
 | PKT-25.7 | [Fase B1] UI Account, registrazione 2-step, gestione dispositivi/admin e deploy Proxmox | da fare | media | libero |
@@ -516,7 +516,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-12-01 completata nel ramo `feature/pkt-25-autenticazione` (Jonny): registrata sezione `'sicurezza'` (`/impostazioni/sicurezza`, 10 sezioni in `settingsSections.ts`, `SettingsIndex.vue` e `SettingsView.vue`), creata `SettingsSecuritySection.vue` (attivazione/disattivazione con migrazione at-rest di `'finance-data'` e `{ serverKey, state }`, timeout auto-lock, «Blocca ora», PIN 6+ cifre con avviso sicurezza, cambio passphrase e biometria WebAuthn PRF con nota chiara su host IP Proxmox), introdotta modalità discreta `discreet` in `domain/notifications.ts`, `stores/notifications.ts` e `NotificationSettings.vue`, aggiunto fix in `LockScreen.vue` per azzerare l'errore PIN residuo al 5º tentativo fallito, aggiunti testi `it`/`en`, test unitari (`settingsSections.test.ts`, `domain/notifications.test.ts`, `stores/notifications.test.ts`) e aggiornata documentazione (`mappa-codice.md`, `frontend.md`, `componenti-e-viste.md`, `README.md`, `NOTIFICHE.md`, `autenticazione.md`, `guide/test-utente.md`). Resta la verifica visiva/UAT manuale sulle combinazioni rimanenti e sui dispositivi reali (Fase A pronta per l'unione/collaudo).
 
 #### PKT-25.4 — [Fase B1] Storage server SQLite WAL multi-tenant e migrazione JSON legacy
-- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
 - **Dipendenze:** nessuna bloccante sul frontend (realizza anche la **Fase 3 di `PKT-18`** definita in [scalabilita.md §4.5](architettura/scalabilita.md#45-schema-sqlite-multi-tenant-fase-3-coordinata-con-pkt-12--pkt-25); coordinata con la modularizzazione di `server/` in `PKT-27` §4.7).
 - **Perché:** l'attuale backend (`server/main.py`) usa file JSON single-tenant (`current.json`, `history/v*.json`, `push.json`), incompatibili con account multi-utente, sessioni revocabili, isolamento per archivio (`vault_id`) e query indicizzate sui promemoria push.
 - **Come partire:** seguire [autenticazione.md §5.2 e §6.1–6.2](architettura/autenticazione.md#52-schema-sqlite-wal-unificato-con-scalabilitamd-45):
@@ -526,6 +526,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Fatto quando:** tutti i test esistenti in `server/test_main.py` restano verdi (inclusi `test_rifiuta_endpoint_verso_la_rete_locale` e `NoRedirectTest`) e nuovi test Python coprono schema, vincoli FK, concorrenza WAL, isolamento per `vault_id`, retention storico/push e migrazione idempotente da JSON legacy; `mappa-codice.md`, `backend.md` e `scalabilita.md` aggiornati; tutta la checklist di controllo verde.
 - **Storia:**
   - 2026-11-25 aperta dalla scomposizione di `PKT-25` (Jonny).
+  - 2026-12-01 completata nel ramo `feature/pkt-25-autenticazione` (Jonny): creato [`server/db.py`](../server/db.py) con schema SQLite WAL completo (`pocketly.db`, 14 tabelle tra utenti/inviti/sessioni/vault/sync/push, indici su `fire_at` e sessioni, vincoli FK/`CASCADE`, transazioni `BEGIN IMMEDIATE`, migrazione atomica zero-data-loss e idempotente da `current.json`/`history`/`push.json` in `.migrated` e `history-legacy/`), adattati `Store` e `PushStore` in [`server/main.py`](../server/main.py) con isolamento multi-vault per `vault_id` preservando `webpush.py` e la resilienza su `PushDataError`, aggiornati `package.json` (`unittest discover -s server`), `server/test_main.py`, nuovo `server/test_db.py` e documentazione (`mappa-codice.md`, `backend.md`, `scalabilita.md`, `autenticazione.md`).
 
 #### PKT-25.5 — [Fase B1] Motore auth server, sessioni `HttpOnly` revocabili, API v2 e CLI admin
 - **Stato:** da fare · **Priorità:** media · **Chi:** libero

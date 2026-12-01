@@ -1,9 +1,11 @@
 ---
 source-files:
   - server/main.py
+  - server/db.py
   - server/webpush.py
   - server/test_main.py
-verified: 2026-11-23
+  - server/test_db.py
+verified: 2026-12-01
 ---
 
 # Architettura Backend
@@ -14,12 +16,13 @@ Il backend di Pocketly è progettato per essere estremamente leggero, sicuro e p
 
 ## 1. Filosofia: Zero-Dependency Python
 
-Il server è implementato interamente in **Python 3** (3.9 o successivo) utilizzando esclusivamente i moduli della libreria standard (`http.server`, `urllib`, `ipaddress`, `hashlib`, `hmac`, `secrets`, `threading`, `json`, `pathlib`). Non richiede pacchetti `pip` o ambienti virtuali.
+Il server è implementato interamente in **Python 3** (3.9 o successivo) utilizzando esclusivamente i moduli della libreria standard (`http.server`, `sqlite3`, `urllib`, `ipaddress`, `hashlib`, `hmac`, `secrets`, `threading`, `json`, `pathlib`). Non richiede pacchetti `pip` o ambienti virtuali.
 
 Componenti principali:
-- [`server/main.py`](../../server/main.py): server HTTP multithread con router REST, gestione persistenza atomica dei file, rate limiting contro attacchi a forza bruta e worker di dispatch delle notifiche.
+- [`server/main.py`](../../server/main.py): server HTTP multithread con router REST, gestione sync multi-vault (`Store`), rate limiting contro attacchi a forza bruta (`Failures`) e worker di dispatch delle notifiche (`PushStore`).
+- [`server/db.py`](../../server/db.py): gestore connessioni SQLite WAL multi-tenant (`Database`, schema `pocketly.db`, transazioni `BEGIN IMMEDIATE` serializzate intra-processo, migrazione zero-data-loss da JSON legacy).
 - [`server/webpush.py`](../../server/webpush.py): crittografia Web Push RFC 8291 e RFC 8292. Implementa in puro Python curve ellittiche P-256 (NIST P-256 / secp256r1), firma ECDSA SHA-256 per token VAPID e validazione dei pacchetti cifrati `aes128gcm`.
-- [`server/test_main.py`](../../server/test_main.py): suite completa di test unitari eseguibile con `npm run test:server` su Windows, macOS e Linux (oppure a mano con `python3 -m unittest server.test_main`; su Windows `py -3 -m unittest server.test_main`).
+- [`server/test_main.py`](../../server/test_main.py) e [`server/test_db.py`](../../server/test_db.py): suite completa di test unitari eseguibile con `npm run test:server` su Windows, macOS e Linux (`node scripts/python.mjs -m unittest discover -s server`).
 
 Il server non accetta argomenti da riga di comando: si configura con variabili d'ambiente (`POCKETLY_SYNC_KEY` obbligatoria, almeno 32 caratteri, altrimenti esce con codice 2; `POCKETLY_HOST` default `127.0.0.1`; `POCKETLY_PORT` default `8787`; `POCKETLY_DATA_DIR` default `/var/lib/pocketly`; `POCKETLY_VAPID_SUBJECT`).
 
@@ -48,21 +51,15 @@ La chiave di accesso viene verificata mediante confronto a tempo costante (`hmac
 
 ---
 
-## 3. Persistenza Atomica e Sicurezza File
+## 3. Persistenza SQLite WAL e Migrazione Legacy (`PKT-25.4`)
 
-I dati sono conservati nella cartella indicata da `POCKETLY_DATA_DIR` (default: `/var/lib/pocketly`):
-- `current.json` (classe `Store`): contiene la versione corrente e il payload crittografato.
-- `history/v*.json`: a ogni salvataggio la versione precedente finisce qui (`v000001.json`, …); se ne tengono le ultime 30 (`HISTORY_KEEP = 30`) per consentire il recupero in caso di emergenza.
-- `push.json` (classe `PushStore`): un solo file con la coppia di chiavi VAPID del server (`vapid`, generata al primo uso se il file non esiste), i dispositivi registrati (`devices`, fino a 16, `MAX_PUSH_DEVICES`), il calendario delle notifiche (`schedule`, fino a 5000 voci, `MAX_PUSH_SCHEDULE`) e il registro delle notifiche già inviate per evitare duplicazioni (`sent`, conservato 30 giorni, `SENT_RETENTION_SECONDS`).
-
-Tutte le scritture su disco utilizzano la funzione atomica `write_atomic`:
-1. Viene creato un file temporaneo univoco `.tmp-*.json` nella stessa cartella.
-2. Il file viene scritto e sincronizzato su disco.
-3. Viene eseguita una ridenominazione atomica POSIX (`os.replace`) sul file di destinazione.  
-In questo modo nessuna interruzione improvvisa di corrente o crash di processo può corrompere il database.
+I dati sono conservati nel database SQLite [`pocketly.db`](../../server/db.py) dentro la cartella indicata da `POCKETLY_DATA_DIR` (default: `/var/lib/pocketly`), aperto con `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON` e `PRAGMA busy_timeout=5000`:
+- **Schema multi-tenant (`Database`):** comprende `schema_meta`, le tabelle auth/sessioni (`users`, `invites`, `password_resets`, `sessions`), gli archivi (`vaults`, `vault_members`, `vault_invites`, con il vault predefinito `LEGACY_VAULT_ID = 'legacy-default'` per la compatibilità v1), la sincronizzazione per vault (`sync_state`, `sync_history` con retention per vault alle ultime `HISTORY_KEEP = 30` versioni) e il sistema Web Push per vault (`push_meta` con chiave VAPID, `push_devices` fino a `MAX_PUSH_DEVICES = 16` per vault, `push_schedule` fino a `MAX_PUSH_SCHEDULE = 5000` per vault con indice `idx_push_schedule_fire_at`, `push_sent` con retention `SENT_RETENTION_SECONDS`).
+- **Transazioni ACID e concorrenza:** `Database.transaction()` acquisisce un lock intra-processo (`_write_lock`) ed esegue `BEGIN IMMEDIATE` / `COMMIT` (con `ROLLBACK` su errore), mantenendo letture WAL concorrenti senza bloccare le invocazioni HTTP o il dispatch verso i gateway Web Push esterni.
+- **Migrazione automatica zero-data-loss:** al primo avvio con file legacy preesistenti (`migrate_legacy_sync` e `migrate_legacy_push`), i dati di `current.json`, `history/v*.json` e `push.json` (inclusa la coppia VAPID esistente) vengono importati in modo atomico e idempotente dentro `LEGACY_VAULT_ID`. I file originali non vengono mai cancellati: vengono archiviati solo dopo il commit rispettivamente in `current.json.migrated`, `history-legacy/` e `push.json.migrated`.
 
 ### Resilienza e Tolleranza ai Guasti (`PushDataError`)
-Se il file `push.json` dovesse risultare illeggibile o corrotto (ad esempio a causa di troncamento manuale o formattazione non valida), il server non blocca l'intero avvio: solleva un'eccezione controllata `PushDataError` e continua l'esecuzione per garantire che la sincronizzazione finanziaria `/api/sync` e la conservazione dei backup continuino a funzionare regolarmente. Le richieste verso `/api/push/*` risponderanno con stato `503 Service Unavailable` finché il file non viene ripristinato.
+Se un file legacy `push.json` ancora presente su disco dovesse risultare illeggibile, troncato o con struttura VAPID incompleta, il server non blocca l'intero avvio né sovrascrive o rinomina il file: solleva `PushDataError` in fase di inizializzazione delle notifiche e continua a servire normalmente `/api/sync`. Finché il file non viene sistemato, tutte le rotte `/api/push/*` rispondono con `503 Service Unavailable`.
 
 ---
 
@@ -80,7 +77,7 @@ Il server implementa una tabella in memoria (classe `Failures`) dei tentativi di
 
 Al momento dell'avvio del server viene avviato un thread daemon in background:
 - Si sveglia ogni 30 secondi (`DISPATCH_INTERVAL_SECONDS = 30.0`).
-- Controlla il calendario (`schedule` in `push.json`) alla ricerca di notifiche con `fireAt <= now`; quelle scadute da più di 24 ore (`PUSH_RETRY_WINDOW_SECONDS`) vengono scartate.
+- Controlla la tabella indicizzata `push_schedule` (`idx_push_schedule_fire_at`) alla ricerca di notifiche con `fireAt <= now`; quelle scadute da più di 24 ore (`PUSH_RETRY_WINDOW_SECONDS`) vengono scartate.
 - Se trova notifiche mature, costruisce la richiesta HTTP RFC 8292 con l'header `Authorization: vapid t=..., k=...` firmato con la chiave privata VAPID del server.
 - Inoltra il payload al gateway Web Push del browser (es. Google FCM, Apple Push, Mozilla Autopush).
 - Se il gateway risponde con `404 Not Found` o `410 Gone` (il dispositivo ha revocato il permesso o disinstallato l'app), il server cancella automaticamente la sottoscrizione del dispositivo per evitare sprechi di risorse.

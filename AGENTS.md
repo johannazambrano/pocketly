@@ -39,7 +39,7 @@ npm run build           # vue-tsc -b && vite build
 npm run test            # vitest run
 
 # Test server Python
-npm run test:server     # node scripts/python.mjs -m unittest server.test_main (Windows, macOS e Linux)
+npm run test:server     # node scripts/python.mjs -m unittest discover -s server (Windows, macOS e Linux)
 
 # Validazione integrità documentazione e i18n
 npm run docs:check      # node scripts/docs-check.mjs

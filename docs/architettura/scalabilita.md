@@ -19,10 +19,11 @@ source-files:
   - src/views/IncomeView.vue
   - src/views/BreakdownDetailView.vue
   - server/main.py
+  - server/db.py
   - server/webpush.py
   - deploy/proxmox/nginx/pocketly.conf
   - deploy/proxmox/pocketly-sync.service
-verified: 2026-11-20
+verified: 2026-12-01
 ---
 
 # Analisi e Progetto di Scalabilità (PKT-13)
@@ -169,6 +170,7 @@ Questa sezione raccoglie i dettagli tecnici pronti all'uso per suddividere e svo
   - `push_schedule(tenant_id TEXT NOT NULL, id TEXT NOT NULL, device_id TEXT NOT NULL, fire_at INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (tenant_id, id, device_id))` + indice `idx_push_schedule_fire_at ON push_schedule(fire_at)`
   - `push_sent(tenant_id TEXT NOT NULL, item_key TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY (tenant_id, item_key))`
 - **Migrazione zero-downtime:** al primo avvio con schema SQLite, se esistono `current.json` / `history/v*.json` / `push.json`, importarli automaticamente sotto il `tenant_id` predefinito e rinominare i file JSON legacy in `.migrated`.
+- **Stato implementazione (`PKT-25.4`):** lo strato di persistenza SQLite WAL multi-tenant e la migrazione automatica zero-data-loss sono implementati in [`server/db.py`](../../server/db.py) (`Database`, `pocketly.db`) e collegati a `Store` e `PushStore` in [`server/main.py`](../../server/main.py) con copertura in [`server/test_db.py`](../../server/test_db.py).
 
 ---
 

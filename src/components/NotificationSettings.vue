@@ -174,7 +174,7 @@ async function handleToggleDiscreet(event: Event) {
       <label class="flex cursor-pointer items-start gap-2.5 text-xs">
         <input
           type="checkbox"
-          class="mt-0.5 h-4 w-4 shrink-0 rounded border-line-strong text-accent focus:ring-accent"
+          class="mt-0.5 h-4 w-4 shrink-0 accent-accent-icon"
           :checked="notifications.discreet"
           @change="handleToggleDiscreet"
         />
