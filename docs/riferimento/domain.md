@@ -1,6 +1,13 @@
 ---
 source-files:
   - src/domain/calculations.ts
+  - src/domain/calculations/shared.ts
+  - src/domain/calculations/summary.ts
+  - src/domain/calculations/forecast.ts
+  - src/domain/calculations/trends.ts
+  - src/domain/calculations/breakdown.ts
+  - src/domain/calculations/upcoming.ts
+  - src/domain/calculations/templates.ts
   - src/domain/recurrence.ts
   - src/domain/budget.ts
   - src/domain/merge.ts
@@ -10,7 +17,7 @@ source-files:
   - src/domain/savings.ts
   - src/domain/search.ts
   - src/domain/tags.ts
-verified: 2026-11-26
+verified: 2026-11-30
 ---
 
 # Riferimento: Logica di Dominio
@@ -22,6 +29,20 @@ Tutta la logica di calcolo matematico, le regole contabili e i criteri di unione
 ## 1. Calcoli e Bilanci (`calculations.ts`)
 
 Questo modulo è il motore di calcolo finanziario dell'applicazione.
+
+Dal `PKT-27` (Fase 2) il codice è diviso per argomento nella cartella [`calculations/`](../../src/domain/calculations/), e `calculations.ts` resta il punto d'ingresso unico: riesporta con un elenco esplicito tutti i simboli pubblici, quindi gli import `@/domain/calculations` non cambiano. Fuori dalla cartella non si importa dai sottomoduli; i pezzi interni (`incomeByMonth`, `sum`, `cutoffDate`…) non sono riesportati.
+
+| File | Funzioni |
+|---|---|
+| `shared.ts` | `periodStartMonth`, tipo `TagTotal`, funzioni di appoggio interne |
+| `summary.ts` | `yearSummary`, `monthSummary`, `variableSpending`, `loanStatus`, `availableYears` |
+| `forecast.ts` | `ESTIMATE_MONTHS`, `estimateCategoryIds`, `estimateMonthlyIncome`, `forecast` |
+| `trends.ts` | `compareToAverage`, `monthBalanceAfterSavings`, `averageBalanceBefore`, `balanceVsAverage`, `tagTrends` |
+| `breakdown.ts` | `monthBreakdown`, `breakdownItems`, `tagBreakdown` |
+| `upcoming.ts` | `upcomingCharges` |
+| `templates.ts` | `frequentTemplates` |
+
+I test restano in un unico file, `calculations.test.ts`, che importa dal punto d'ingresso.
 
 ### `periodStartMonth(data, year): number`
 Mese di inizio del periodo attivo: il mese del primo movimento registrato nell'anno (spesa una tantum o entrata), oppure gennaio se non ce ne sono. Il periodo arriva sempre a dicembre.

@@ -30,7 +30,7 @@ source-files:
   - server/main.py
   - server/webpush.py
   - scripts/docs-check.mjs
-verified: 2026-11-24
+verified: 2026-11-30
 ---
 
 # Analisi e Piano di Miglioramento Strutturale (PKT-15)
@@ -241,7 +241,7 @@ Questa sezione raccoglie le specifiche concrete per eseguire **PKT-27** (in una 
   - Spostare la logica pura di `endRecurringSeriesFrom` in `src/domain/recurrence.ts` e quella di riassegnazione `deleteTag` in `src/domain/tags.ts` con relativi test unitari.
   - Mantenere `useFinanceStore()` come facciata pubblica compatibile (stessi nomi di stato, getter e azioni), delegando i gruppi di mutazioni a helper interni per area (`transactions`, `planning`, `tags`) così da contenere la crescita prevista con `PKT-22`.
 - **`src/domain/calculations.ts`:**
-  - Suddividere in sottomoduli coesi sotto `src/domain/calculations/` (`summary.ts`, `forecast.ts`, `trends.ts`, `breakdown.ts`, `upcoming.ts`, `templates.ts`), mantenendo `src/domain/calculations.ts` come *barrel* che riesporta tutti i simboli pubblici senza rompere alcun import.
+  - Suddividere in sottomoduli coesi sotto `src/domain/calculations/` (`summary.ts`, `forecast.ts`, `trends.ts`, `breakdown.ts`, `upcoming.ts`, `templates.ts`), mantenendo `src/domain/calculations.ts` come *barrel* che riesporta tutti i simboli pubblici senza rompere alcun import. **Fatto il 2026-11-30** (ramo `feature/pkt-27-fase-2`), con in più `shared.ts` per il periodo attivo e le funzioni di appoggio comuni; il *barrel* riesporta con un elenco esplicito, così `incomeByMonth` e le altre funzioni interne restano private.
 - **`src/style.css`:**
   - Dividere in `src/styles/tokens.css`, `src/styles/base.css`, `src/styles/utilities.css` e `src/styles/platforms.css` importati in quest'ordine da `src/style.css` (preservando la precedenza dei blocchi fuori `@layer`, incluse le regole Android dopo `:root[data-theme='dark']`).
   - Unificare i due blocchi duplicati di `.sheet .field` per iOS e Android e sostituire `var(--color-emerald-600)` in `:focus-visible` con `var(--color-accent-icon)`, verificando tutte le 6 combinazioni `data-platform` × `data-theme`.

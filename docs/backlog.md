@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-25
+verified: 2026-11-30
 ---
 
 # Backlog di Pocketly
@@ -449,6 +449,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-26 Fase 1, prima parte sul ramo `feature/pkt-27-fase-1` (Johanna): `4f1c47a` trasporto HTTP, Base64 e clone condivisi, date di `excelImport.ts` da `dates.ts` (§4.2); `c5604ca` `finance.init()` una volta sola con `dispose()`, `cleanup()` e `detectPlatform` in `notifications.ts` (§4.3); `09bafeb` filtro per tag condiviso tra Spese ed Entrate con `useTagFilteredEntries` e `TagFilterPanel` (§4.1, chiude la duplicazione segnalata in `PKT-06`). Test, tipi, build e `docs:check` verdi. Restano per la Fase 1 le estensioni di `docs-check.mjs` e i 3 disallineamenti documentali (§4.6).
   - 2026-11-26 Fase 1 completata sul ramo `feature/pkt-27-fase-1` (Johanna): `docs-check.mjs` controlla che i file in `source-files:` dei front-matter esistano e che in `src/` non ci siano colori fissi della palette Tailwind (Invariante #8); corretti i 3 disallineamenti del §2.5 (gettoni in `frontend.md`, 40 componenti in `README.md` e `componenti-e-viste.md`, frase rovinata e ripetuta su `DashboardView`). Restano la Fase 2 e la Fase 3.
   - 2026-11-26 Fase 1 in `develop` con `1ad30e9` (Johanna).
+  - 2026-11-30 Fase 2 avviata sul ramo `feature/pkt-27-fase-2` (Johanna), un commit per passo. Primo passo (§4.5): `calculations.ts` diviso in `calculations/` (`shared`, `summary`, `forecast`, `trends`, `breakdown`, `upcoming`, `templates`), con `calculations.ts` come punto d'ingresso che riesporta gli stessi 35 simboli pubblici; codice dei calcoli invariato riga per riga, test, tipi e `docs:check` verdi.
 
 ### PKT-28 — Interazione nativa PWA, long press e animazioni OS-adattive
 - **Stato:** da fare · **Priorità:** media · **Chi:** libero
