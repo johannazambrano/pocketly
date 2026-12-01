@@ -19,6 +19,19 @@ import {
   createPushApi,
   type EncryptedScheduledPushItem,
 } from '@/services/notifications/api'
+import {
+  REMINDERS_URL,
+  getServiceWorkerRegistration,
+  hasPushManager,
+  isIosDevice,
+  isNotificationSupported,
+  isPushSupported as browserSupportsPush,
+  isStandaloneApp,
+  notificationOptions,
+  sameKey,
+  showNotificationSafely,
+  unsubscribePush,
+} from '@/services/notifications/browser'
 import { encryptWebPushPayload } from '@/services/notifications/webpushCrypto'
 import { base64UrlToBytes, bytesToBase64Url } from '@/utils/base64'
 import { clonePlain } from '@/utils/clone'
@@ -26,10 +39,6 @@ import { formatCents } from '@/utils/money'
 import { formatDate } from '@/utils/dates'
 import { fingerprint, stableStringify } from '@/utils/hash'
 import { newId } from '@/utils/id'
-import { detectPlatform } from '@/utils/platform'
-
-/** `navigator.standalone` esiste solo in Safari per iOS/iPadOS. */
-type NavigatorStandalone = Navigator & { standalone?: boolean }
 
 const CONFIG_KEY = 'notification-config'
 const SHOWN_KEY = 'notifications-shown'
@@ -69,36 +78,16 @@ export const useNotificationsStore = defineStore('notifications', () => {
    */
   const scheduleProblem = ref<'tooMany' | 'failed' | null>(null)
 
-  const isSupported = computed(() => {
-    return typeof window !== 'undefined' && 'Notification' in window
-  })
+  const isSupported = computed(() => isNotificationSupported())
 
-  const isPushSupported = computed(() => {
-    return (
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      typeof navigator !== 'undefined' &&
-      'serviceWorker' in navigator &&
-      'PushManager' in window
-    )
-  })
+  const isPushSupported = computed(() => browserSupportsPush())
 
   const isPermissionGranted = computed(() => permission.value === 'granted')
 
   /** Anche un iPad che si presenta come Mac (`detectPlatform`). */
-  const isIos = computed(() => {
-    if (typeof navigator === 'undefined') return false
-    return detectPlatform({ userAgent: navigator.userAgent, maxTouchPoints: navigator.maxTouchPoints }) === 'ios'
-  })
+  const isIos = computed(() => isIosDevice())
 
-  const isStandalone = computed(() => {
-    if (typeof window === 'undefined') return false
-    return (
-      window.matchMedia('(display-mode: standalone)').matches ||
-      // Safari su iPhone/iPad: `navigator.standalone` c'è solo lì e non è nei tipi standard.
-      Boolean((navigator as NavigatorStandalone).standalone)
-    )
-  })
+  const isStandalone = computed(() => isStandaloneApp())
 
   const iosInstallRequired = computed(() => {
     return isIos.value && !isStandalone.value
@@ -115,67 +104,11 @@ export const useNotificationsStore = defineStore('notifications', () => {
   })
 
   function updatePermission() {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
+    if (!isNotificationSupported()) {
       permission.value = 'unsupported'
       return
     }
     permission.value = Notification.permission
-  }
-
-  async function getServiceWorkerRegistration(timeoutMs = 1500): Promise<ServiceWorkerRegistration | null> {
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null
-    try {
-      const existing = await navigator.serviceWorker.getRegistration()
-      if (existing) return existing
-      return await Promise.race([
-        navigator.serviceWorker.ready,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
-      ])
-    } catch {
-      return null
-    }
-  }
-
-  async function showNotificationSafely(
-    title: string,
-    options: NotificationOptions,
-  ): Promise<boolean> {
-    const swReg = await getServiceWorkerRegistration()
-    if (swReg && 'showNotification' in swReg) {
-      try {
-        await swReg.showNotification(title, options)
-        return true
-      } catch (e) {
-        console.warn('showNotification via ServiceWorker fallito', e)
-      }
-    }
-
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      try {
-        const readyReg = await Promise.race([
-          navigator.serviceWorker.ready,
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000)),
-        ])
-        if (readyReg && 'showNotification' in readyReg) {
-          await readyReg.showNotification(title, options)
-          return true
-        }
-      } catch {
-        // Fallthrough
-      }
-    }
-
-    if (typeof Notification !== 'undefined') {
-      try {
-        new Notification(title, options)
-        return true
-      } catch (e) {
-        console.warn('new Notification fallito (es. Android Chrome)', e)
-        return false
-      }
-    }
-
-    return false
   }
 
   async function persistConfig() {
@@ -223,11 +156,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       }
 
       if (sub && sub.options?.applicationServerKey) {
-        const existingKey = new Uint8Array(sub.options.applicationServerKey)
-        const matches =
-          existingKey.length === appServerKey.length &&
-          existingKey.every((b, i) => b === appServerKey[i])
-        if (!matches) {
+        if (!sameKey(new Uint8Array(sub.options.applicationServerKey), appServerKey)) {
           await sub.unsubscribe()
           sub = null
         }
@@ -345,7 +274,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
           title: msg.title,
           body: msg.body,
           tag: r.id,
-          url: '/ricorrenti',
+          url: REMINDERS_URL,
         })
 
         for (const device of serverConfig.devices) {
@@ -458,13 +387,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         const formattedDueDate = formatDate(r.dueDate, intlTag)
         const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate)
 
-        const shown = await showNotificationSafely(msg.title, {
-          body: msg.body,
-          icon: '/pwa-192x192.png',
-          badge: '/badge-96x96.png',
-          tag: r.id,
-          data: { url: '/ricorrenti' },
-        })
+        const shown = await showNotificationSafely(msg.title, notificationOptions(msg.body, r.id))
         if (shown) {
           shownMap[r.id] = Date.now()
         }
@@ -481,7 +404,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   }
 
   async function enable(): Promise<boolean> {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
+    if (!isNotificationSupported()) {
       return false
     }
 
@@ -513,17 +436,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     lastScheduleHash.value = null
     await persistConfig()
 
-    const reg = await getServiceWorkerRegistration()
-    if (reg && 'pushManager' in reg) {
-      try {
-        const sub = await reg.pushManager.getSubscription()
-        if (sub) {
-          await sub.unsubscribe()
-        }
-      } catch (e) {
-        console.warn('Errore durante unsubscribe Web Push', e)
-      }
-    }
+    await unsubscribePush()
 
     if (sync.enabled && sync.serverKey && deviceId.value) {
       try {
@@ -567,7 +480,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
               title,
               body,
               tag: 'pocketly-test',
-              url: '/ricorrenti',
+              url: REMINDERS_URL,
             })
             const encrypted = await encryptWebPushPayload(payloadJson, myDev.p256dh, myDev.auth)
             const res = await api.sendTest(deviceId.value, encrypted)
@@ -588,13 +501,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         }
       }
 
-      return await showNotificationSafely(title, {
-        body,
-        icon: '/pwa-192x192.png',
-        badge: '/badge-96x96.png',
-        tag: 'pocketly-test',
-        data: { url: '/ricorrenti' },
-      })
+      return await showNotificationSafely(title, notificationOptions(body, 'pocketly-test'))
     } catch (e) {
       console.error('Invio notifica di prova fallito', e)
       return false
@@ -674,7 +581,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       await persistConfig()
     }
 
-    if (typeof window !== 'undefined' && 'serviceWorker' in navigator && 'PushManager' in window) {
+    if (hasPushManager()) {
       try {
         const reg = await getServiceWorkerRegistration()
         if (reg && 'pushManager' in reg) {
@@ -719,14 +626,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         console.warn('Rimozione dal server non riuscita', e)
       }
     }
-    const reg = await getServiceWorkerRegistration()
-    if (reg && 'pushManager' in reg) {
-      try {
-        await (await reg.pushManager.getSubscription())?.unsubscribe()
-      } catch (e) {
-        console.warn('Errore durante unsubscribe Web Push', e)
-      }
-    }
+    await unsubscribePush()
     pushSubscribed.value = false
     scheduleProblem.value = null
     lastScheduleHash.value = null

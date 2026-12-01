@@ -4,12 +4,13 @@ source-files:
   - src/stores/notifications.ts
   - src/utils/platform.ts
   - src/services/notifications/api.ts
+  - src/services/notifications/browser.ts
   - src/services/notifications/webpushCrypto.ts
   - src/components/NotificationSettings.vue
   - src/components/NotificationRulesEditor.vue
   - server/webpush.py
   - server/main.py
-verified: 2026-11-26
+verified: 2026-12-01
 ---
 
 # Sistema di Notifiche e Promemoria per le Spese Ricorrenti
@@ -145,7 +146,8 @@ L'app riconosce iPhone e iPad con `detectPlatform` ([`src/utils/platform.ts`](..
 |---|---|
 | [`src/types/models.ts`](../src/types/models.ts) | Definizione interfaccia `NotificationRule` (`daysBefore: number`, `time: string`) e campo `RecurringExpense.notifications`. |
 | [`src/domain/notifications.ts`](../src/domain/notifications.ts) | Funzioni pure: normalizzazione regole, calcolo occorrenze (addebiti veri da `chargesBetween`: niente promemoria per un addebito saltato, giorno e importo di quello cambiato da solo), verifica promemoria scaduti, generazione testi e badge. |
-| [`src/stores/notifications.ts`](../src/stores/notifications.ts) | Store Pinia: stato permessi, persistenza IndexedDB (con isolamento proxy reattivi), sincronizzazione schedulazione push, invio test con fallback locale. |
+| [`src/stores/notifications.ts`](../src/stores/notifications.ts) | Store Pinia: stato permessi, persistenza IndexedDB (con isolamento proxy reattivi), sincronizzazione schedulazione push, invio test con fallback locale. Le operazioni sul browser le chiede a `browser.ts`. |
+| [`src/services/notifications/browser.ts`](../src/services/notifications/browser.ts) | Primitive del browser senza stato: supporto di notifiche e push, iPhone/iPad e app installata, registrazione del service worker, `showNotificationSafely` (service worker, poi `serviceWorker.ready`, poi `new Notification`), `unsubscribePush`, confronto delle chiavi VAPID e opzioni comuni delle notifiche. |
 | [`src/services/notifications/webpushCrypto.ts`](../src/services/notifications/webpushCrypto.ts) | Crittografia W3C RFC 8291 (`aes128gcm` tramite HKDF SHA-256 e Web Crypto API `crypto.subtle`). |
 | [`src/services/notifications/api.ts`](../src/services/notifications/api.ts) | Client REST per interagire con gli endpoint push del backend (`/api/push/*`). |
 | [`src/components/NotificationRulesEditor.vue`](../src/components/NotificationRulesEditor.vue) | Componente UI a regole multiple con preset stile Google Calendar, orari e rimozione. |
