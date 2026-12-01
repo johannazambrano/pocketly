@@ -13,6 +13,7 @@ import QuickExpenseBar from '@/components/QuickExpenseBar.vue'
 import DashboardUpcomingCard from '@/components/dashboard/DashboardUpcomingCard.vue'
 import { useMonthStep } from '@/composables/useMonthStep'
 import { useDashboardPanel } from '@/composables/useDashboardPanel'
+import { useHorizontalSwipe } from '@/composables/useHorizontalSwipe'
 
 const finance = useFinanceStore()
 const appearance = useAppearanceStore()
@@ -80,22 +81,11 @@ const periodTitleClass = computed(() => {
  */
 const { previous, next, go } = useMonthStep()
 
-/** Uno swipe conta se è soprattutto orizzontale e lungo almeno 60px: lo scorrimento verticale della pagina resta libero. */
-let touchStart: { x: number; y: number } | null = null
-function onTouchStart(e: TouchEvent) {
-  const t0 = e.touches[0]
-  touchStart = e.touches.length === 1 && t0 ? { x: t0.clientX, y: t0.clientY } : null
-}
-function onTouchEnd(e: TouchEvent) {
-  const t1 = e.changedTouches[0]
-  if (!touchStart || !t1) return
-  const dx = t1.clientX - touchStart.x
-  const dy = t1.clientY - touchStart.y
-  touchStart = null
-  if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return
-  // Il dito verso sinistra porta avanti nel tempo, come sfogliare un calendario.
-  go(dx < 0 ? next.value : previous.value)
-}
+/** Il dito verso sinistra porta avanti nel tempo, come sfogliare un calendario. */
+const { onTouchStart, onTouchEnd } = useHorizontalSwipe({
+  onLeft: () => go(next.value),
+  onRight: () => go(previous.value),
+})
 
 /** Chi usa un lettore di schermo sente quale periodo è ora mostrato, comunque lo si cambi. */
 const announcement = ref('')
