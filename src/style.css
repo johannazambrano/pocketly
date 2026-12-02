@@ -615,3 +615,30 @@
   letter-spacing: -0.01em;
   font-variant-numeric: tabular-nums;
 }
+
+/*
+ * Stampa in-page della Recovery Key (PKT-25.7): compatibile con CSP `script-src 'self'` e `COOP: same-origin`
+ * senza aprire popup `window.open()`.
+ */
+@media print {
+  body.pk-printing-recovery * {
+    visibility: hidden !important;
+  }
+
+  body.pk-printing-recovery .pk-recovery-print-sheet,
+  body.pk-printing-recovery .pk-recovery-print-sheet * {
+    visibility: visible !important;
+  }
+
+  body.pk-printing-recovery .pk-recovery-print-sheet {
+    position: fixed;
+    inset: 0;
+    padding: 1.5rem;
+    background: var(--pk-surface);
+    color: var(--pk-ink-strong);
+  }
+
+  body.pk-printing-recovery .pk-no-print {
+    display: none !important;
+  }
+}

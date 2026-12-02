@@ -28,6 +28,7 @@ export const HKDF_INFO = {
   authKey: 'pocketly-auth-v1',
   masterEncKey: 'pocketly-enc-v1',
   recoveryWrap: 'pocketly-recovery-wrap-v1',
+  vaultSharePrefix: 'pocketly-vault-share-v1:',
 } as const
 
 export const WRAP_AAD = {
@@ -40,6 +41,7 @@ export const ENVELOPE_AAD = {
   privateKeyPrefix: 'pocketly-privkey-v1:',
   vaultDek: 'pocketly-vault-dek-v1',
   recoveryBundle: 'pocketly-recovery-v1',
+  vaultShareWrapPrefix: 'pocketly-vault-share-wrap-v1:',
 } as const
 
 export type PasswordFeedbackCode = 'tooShort' | 'addVariety' | 'tooRepetitive' | 'commonPattern'
@@ -1169,5 +1171,177 @@ export async function decryptRecoveryBundle(
     }
   } finally {
     rkBytes.fill(0)
+  }
+}
+
+// --- Condivisione ECDH P-256 e Safety Fingerprint (PKT-25.8) ----------------
+
+interface SerializedEcdhVaultEnvelope extends SerializedAesEnvelope {
+  alg: 'ECDH-P256'
+  epk: string
+}
+
+function shareWrapAad(vaultId: string): string {
+  const cleanVaultId = vaultId.trim()
+  if (!cleanVaultId) throw new AuthCryptoFormatError('vaultId cannot be empty')
+  return `${ENVELOPE_AAD.vaultShareWrapPrefix}${cleanVaultId}`
+}
+
+/**
+ * Calcola lo Safety Fingerprint breve (4 blocchi esadecimali da `SHA-256(publicKey)`).
+ * Consente ai membri di verificare fuori banda la chiave pubblica dell'invitato.
+ */
+export async function computeSafetyFingerprint(publicKeySpki: string): Promise<string> {
+  assertCrypto()
+  await importUserPublicKey(publicKeySpki)
+  const spkiBytes = base64ToBytes(publicKeySpki)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', spkiBytes))
+  const hex = Array.from(digest.slice(0, 8), (b) => b.toString(16).padStart(2, '0').toUpperCase()).join('')
+  return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`
+}
+
+async function deriveVaultShareWrapKey(
+  privateKey: CryptoKey,
+  peerPublicKey: CryptoKey,
+  vaultId: string,
+): Promise<CryptoKey> {
+  assertCrypto()
+  const cleanVaultId = vaultId.trim()
+  if (!cleanVaultId) throw new AuthCryptoFormatError('vaultId cannot be empty')
+  const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: peerPublicKey }, privateKey, 256)
+  const shared = new Uint8Array(bits)
+  try {
+    return await hkdfDeriveAesKey(
+      shared,
+      `${HKDF_INFO.vaultSharePrefix}${cleanVaultId}`,
+      ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey'],
+      false,
+    )
+  } finally {
+    shared.fill(0)
+  }
+}
+
+/**
+ * Cifra `vaultDEK` verso la chiave pubblica ECDH P-256 del destinatario tramite coppia effimera
+ * e `HKDF-SHA-256` legato a `pocketly-vault-share-v1:<vaultId>`.
+ */
+export async function wrapVaultDekForRecipient(
+  vaultDek: CryptoKey,
+  recipientPublicKeySpki: string,
+  vaultId: string,
+): Promise<{ ephemeralPub: string; wrappedDek: string }> {
+  assertCrypto()
+  const recipientPubKey = await importUserPublicKey(recipientPublicKeySpki)
+  const ephemeralPair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits'])
+  const ephemeralSpki = new Uint8Array(await crypto.subtle.exportKey('spki', ephemeralPair.publicKey))
+  const ephemeralPub = bytesToBase64(ephemeralSpki)
+  const wrapKey = await deriveVaultShareWrapKey(ephemeralPair.privateKey, recipientPubKey, vaultId)
+  const { iv, wrappedKey } = await wrapAesKey(vaultDek, wrapKey, shareWrapAad(vaultId))
+  const envelope: SerializedAesEnvelope = { v: 1, iv, data: wrappedKey }
+  return {
+    ephemeralPub,
+    wrappedDek: JSON.stringify(envelope),
+  }
+}
+
+/**
+ * Decifra `vaultDEK` ricevuto via invito o rotazione usando la chiave privata ECDH P-256 dell'utente.
+ */
+export async function unwrapVaultDekFromSender(
+  wrappedDek: string,
+  ephemeralPubSpki: string,
+  recipientPrivateKey: CryptoKey,
+  vaultId: string,
+  options?: { extractable?: boolean },
+): Promise<CryptoKey> {
+  assertCrypto()
+  const { iv, data } = parseEnvelope(wrappedDek)
+  if (data.length !== WRAPPED_AES256_KEY_BYTES) {
+    throw new AuthCryptoFormatError('unexpected wrapped shared vaultDEK byte length')
+  }
+  const ephemeralPubKey = await importUserPublicKey(ephemeralPubSpki)
+  const wrapKey = await deriveVaultShareWrapKey(recipientPrivateKey, ephemeralPubKey, vaultId)
+  try {
+    return await crypto.subtle.unwrapKey(
+      'raw',
+      data,
+      wrapKey,
+      { name: 'AES-GCM', iv, additionalData: utf8(shareWrapAad(vaultId)) },
+      { name: 'AES-GCM', length: 256 },
+      options?.extractable ?? false,
+      ['encrypt', 'decrypt'],
+    )
+  } catch {
+    throw new AuthUnlockError('unable to unwrap shared vaultDEK')
+  }
+}
+
+export function encodeEcdhWrappedDek(ephemeralPub: string, wrappedDek: string): string {
+  if (!ephemeralPub || typeof ephemeralPub !== 'string') {
+    throw new AuthCryptoFormatError('missing ephemeralPub for ECDH vault envelope')
+  }
+  const parsed = JSON.parse(wrappedDek) as Partial<SerializedAesEnvelope>
+  if (parsed.v !== 1 || typeof parsed.iv !== 'string' || typeof parsed.data !== 'string') {
+    throw new AuthCryptoFormatError('invalid wrappedDek envelope')
+  }
+  const combined: SerializedEcdhVaultEnvelope = {
+    v: 1,
+    alg: 'ECDH-P256',
+    epk: ephemeralPub,
+    iv: parsed.iv,
+    data: parsed.data,
+  }
+  return JSON.stringify(combined)
+}
+
+export function isEcdhWrappedDek(wrappedDek: string): boolean {
+  if (typeof wrappedDek !== 'string' || !wrappedDek) return false
+  try {
+    const parsed = JSON.parse(wrappedDek) as Partial<SerializedEcdhVaultEnvelope>
+    return (
+      parsed.v === 1 &&
+      parsed.alg === 'ECDH-P256' &&
+      typeof parsed.epk === 'string' &&
+      parsed.epk.length > 0 &&
+      typeof parsed.iv === 'string' &&
+      typeof parsed.data === 'string'
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Decifra `vault_members.wrapped_dek` sia quando è cifrata con `masterEncKey`
+ * sia quando è stata ruotata verso la chiave pubblica del membro tramite ECDH P-256.
+ */
+export async function unwrapMemberVaultDek(
+  params: {
+    vaultId: string
+    wrappedDek: string
+    masterEncKey: CryptoKey
+    encryptedPrivateKey?: string
+    username?: string
+    recipientPrivateKey?: CryptoKey
+  },
+  options?: { extractable?: boolean },
+): Promise<CryptoKey> {
+  if (!isEcdhWrappedDek(params.wrappedDek)) {
+    return unwrapVaultDek(params.wrappedDek, params.masterEncKey, options)
+  }
+  const parsed = JSON.parse(params.wrappedDek) as SerializedEcdhVaultEnvelope
+  if (params.recipientPrivateKey) {
+    return unwrapVaultDekFromSender(params.wrappedDek, parsed.epk, params.recipientPrivateKey, params.vaultId, options)
+  }
+  if (!params.encryptedPrivateKey || !params.username) {
+    throw new AuthUnlockError('missing encrypted private key for ECDH vaultDEK')
+  }
+  const privBytes = await decryptUserPrivateKey(params.encryptedPrivateKey, params.masterEncKey, params.username)
+  try {
+    const privKey = await importUserPrivateKey(privBytes, false)
+    return await unwrapVaultDekFromSender(params.wrappedDek, parsed.epk, privKey, params.vaultId, options)
+  } finally {
+    privBytes.fill(0)
   }
 }

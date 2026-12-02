@@ -2,6 +2,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AuthUnlockError,
+  computeSafetyFingerprint,
   InvalidPinError,
   MAX_PIN_ATTEMPTS,
   MIN_KDF_ITERATIONS,
@@ -9,6 +10,7 @@ import {
   WeakMasterPasswordError,
   WebAuthnPrfUnavailableError,
 } from '@/services/authCrypto'
+import { encryptWithVaultDek, decryptWithVaultDek } from '@/services/backupCrypto'
 import { deriveBackupKey } from '@/services/backupCrypto'
 import {
   clearLocalVaultKey,
@@ -745,5 +747,326 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     await auth.lock()
     expect(auth.hasAccessToken).toBe(false)
     expect(auth.getVaultDek('vault-personal-1')).toBeNull()
+  })
+
+  it('condivide vault via ECDH P-256 con Safety Fingerprint e ruota keyVersion + 1 alla rimozione membro', async () => {
+    interface MemUser {
+      id: string
+      username: string
+      role: 'admin' | 'member'
+      kdfSalt: string
+      kdfIterations: number
+      authKey: string
+      publicKey: string
+      encryptedPrivateKey: string
+    }
+    interface MemVault {
+      id: string
+      kind: 'personal' | 'shared'
+      name: string
+      keyVersion: number
+    }
+    interface MemMember {
+      userId: string
+      role: 'owner' | 'editor'
+      wrappedDek: string
+      keyVersion: number
+      addedAt: string
+    }
+    interface MemInvite {
+      id: string
+      vaultId: string
+      invitedUserId: string
+      invitedBy: string
+      ephemeralPub: string
+      wrappedDek: string
+      keyVersion: number
+      status: 'pending' | 'accepted' | 'declined' | 'revoked'
+      createdAt: string
+    }
+
+    const users = new Map<string, MemUser>()
+    const usersByName = new Map<string, MemUser>()
+    const vaults = new Map<string, MemVault>()
+    const members = new Map<string, Map<string, MemMember>>()
+    const invites = new Map<string, MemInvite>()
+    const tokens = new Map<string, string>()
+    let seq = 0
+
+    const json = (payload: unknown, status = 200) =>
+      new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json' } })
+
+    const listUserVaults = (userId: string) => {
+      const out = []
+      for (const [vid, map] of members.entries()) {
+        const m = map.get(userId)
+        const v = vaults.get(vid)
+        if (m && v) {
+          out.push({
+            id: v.id,
+            kind: v.kind,
+            name: v.name,
+            keyVersion: v.keyVersion,
+            role: m.role,
+            wrappedDek: m.wrappedDek,
+          })
+        }
+      }
+      return out
+    }
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        const headers = new Headers(init?.headers)
+        const bearer = headers.get('Authorization')?.replace(/^Bearer\s+/, '') ?? ''
+        const actorId = tokens.get(bearer)
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {}
+
+        if (url === '/api/health') return json({ service: 'pocketly-sync', api: 2, authMode: 'accounts' })
+        if (url === '/api/auth/register') {
+          const id = `u-${++seq}`
+          const role = users.size === 0 ? 'admin' : 'member'
+          const user: MemUser = {
+            id,
+            username: body.username,
+            role,
+            kdfSalt: body.kdfSalt,
+            kdfIterations: body.kdfIterations,
+            authKey: body.authKey,
+            publicKey: body.publicKey,
+            encryptedPrivateKey: body.encryptedPrivateKey,
+          }
+          users.set(id, user)
+          usersByName.set(user.username, user)
+          const vid = `v-personal-${id}`
+          vaults.set(vid, { id: vid, kind: 'personal', name: 'Personale', keyVersion: 1 })
+          members.set(
+            vid,
+            new Map([[id, { userId: id, role: 'owner', wrappedDek: body.wrappedDek, keyVersion: 1, addedAt: '2026-12-02' }]]),
+          )
+          const tok = `tok-${id}-${++seq}`
+          tokens.set(tok, id)
+          return json(
+            {
+              accessToken: tok,
+              expiresIn: 900,
+              sessionId: `s-${id}`,
+              user: { ...user },
+              vaults: listUserVaults(id),
+            },
+            201,
+          )
+        }
+        if (url === '/api/auth/params') {
+          const u = usersByName.get(String(body.username).trim().toLowerCase())
+          if (!u) return json({ error: 'not found' }, 404)
+          return json({ kdf: 'PBKDF2-SHA256', iterations: u.kdfIterations, salt: u.kdfSalt })
+        }
+        if (url === '/api/auth/login') {
+          const u = usersByName.get(String(body.username).trim().toLowerCase())
+          if (!u || u.authKey !== body.authKey) return json({ error: 'invalid' }, 401)
+          const tok = `tok-${u.id}-${++seq}`
+          tokens.set(tok, u.id)
+          return json({
+            accessToken: tok,
+            expiresIn: 900,
+            sessionId: `s-${u.id}`,
+            user: { ...u },
+            vaults: listUserVaults(u.id),
+          })
+        }
+        if (url === '/api/auth/logout') return json({ ok: true })
+        if (!actorId) return json({ error: 'unauthorized' }, 401)
+
+        if (url === '/api/vaults' && method === 'POST') {
+          const vid = `v-shared-${++seq}`
+          vaults.set(vid, { id: vid, kind: 'shared', name: body.name, keyVersion: 1 })
+          members.set(
+            vid,
+            new Map([[actorId, { userId: actorId, role: 'owner', wrappedDek: body.wrappedDek, keyVersion: 1, addedAt: '2026-12-02' }]]),
+          )
+          return json(
+            { vault: { id: vid, kind: 'shared', name: body.name, keyVersion: 1, role: 'owner', wrappedDek: body.wrappedDek } },
+            201,
+          )
+        }
+        const pubMatch = url.match(/^\/api\/users\/([^/]+)\/public-key$/)
+        if (pubMatch) {
+          const u = usersByName.get(decodeURIComponent(pubMatch[1]!))
+          if (!u) return json({ error: 'not found' }, 404)
+          return json({ userId: u.id, username: u.username, publicKey: u.publicKey })
+        }
+        const invMatch = url.match(/^\/api\/vaults\/([^/]+)\/invites$/)
+        if (invMatch && method === 'POST') {
+          const vid = invMatch[1]!
+          const target = usersByName.get(body.username)!
+          const id = `vinv-${++seq}`
+          const inv: MemInvite = {
+            id,
+            vaultId: vid,
+            invitedUserId: target.id,
+            invitedBy: actorId,
+            ephemeralPub: body.ephemeralPub,
+            wrappedDek: body.wrappedDek,
+            keyVersion: body.keyVersion,
+            status: 'pending',
+            createdAt: '2026-12-02T10:00:00Z',
+          }
+          invites.set(id, inv)
+          return json(
+            {
+              invite: {
+                id,
+                vaultId: vid,
+                invitedUserId: target.id,
+                invitedUsername: target.username,
+                keyVersion: body.keyVersion,
+                status: 'pending',
+                createdAt: inv.createdAt,
+              },
+            },
+            201,
+          )
+        }
+        if (url === '/api/vault-invites' && method === 'GET') {
+          const list = [...invites.values()]
+            .filter((i) => i.invitedUserId === actorId && i.status === 'pending')
+            .map((i) => ({
+              id: i.id,
+              vaultId: i.vaultId,
+              vaultName: vaults.get(i.vaultId)!.name,
+              vaultKind: 'shared',
+              invitedByUserId: i.invitedBy,
+              invitedByUsername: users.get(i.invitedBy)!.username,
+              ephemeralPub: i.ephemeralPub,
+              wrappedDek: i.wrappedDek,
+              keyVersion: i.keyVersion,
+              status: 'pending',
+              createdAt: i.createdAt,
+            }))
+          return json({ invites: list })
+        }
+        const accMatch = url.match(/^\/api\/vaults\/([^/]+)\/invites\/([^/]+)\/accept$/)
+        if (accMatch && method === 'POST') {
+          const [, vid, iid] = accMatch
+          const inv = invites.get(iid!)!
+          inv.status = 'accepted'
+          const v = vaults.get(vid!)!
+          members.get(vid!)!.set(actorId, {
+            userId: actorId,
+            role: 'editor',
+            wrappedDek: body.wrappedDek,
+            keyVersion: v.keyVersion,
+            addedAt: '2026-12-02',
+          })
+          return json({
+            vault: { id: vid, kind: v.kind, name: v.name, keyVersion: v.keyVersion, role: 'editor', wrappedDek: body.wrappedDek },
+          })
+        }
+        const memMatch = url.match(/^\/api\/vaults\/([^/]+)\/members$/)
+        if (memMatch && method === 'GET') {
+          const vid = memMatch[1]!
+          const v = vaults.get(vid)!
+          const mlist = [...members.get(vid)!.values()].map((m) => ({
+            userId: m.userId,
+            username: users.get(m.userId)!.username,
+            publicKey: users.get(m.userId)!.publicKey,
+            role: m.role,
+            keyVersion: m.keyVersion,
+            addedAt: m.addedAt,
+          }))
+          return json({ vault: v, members: mlist, pendingInvites: [] })
+        }
+        const delMatch = url.match(/^\/api\/vaults\/([^/]+)\/members\/([^/]+)$/)
+        if (delMatch && method === 'DELETE') {
+          const [, vid, targetId] = delMatch
+          const v = vaults.get(vid!)!
+          const mMap = members.get(vid!)!
+          mMap.delete(targetId!)
+          v.keyVersion += 1
+          for (const [uid, wDek] of Object.entries(body.memberDeks as Record<string, string>)) {
+            const cur = mMap.get(uid)!
+            cur.wrappedDek = wDek
+            cur.keyVersion = v.keyVersion
+          }
+          return json({ vaultId: vid, removedUserId: targetId, keyVersion: v.keyVersion, wrappedDek: body.memberDeks[actorId] })
+        }
+        throw new Error(`unexpected ${method} ${url}`)
+      }),
+    )
+
+    const aliceAuth = useAuthStore()
+    await aliceAuth.registerAccount({ inviteCode: 'i1', username: 'alice', masterPassword: 'Alice-Montagna-99!', iterations: FAST_ITERATIONS })
+    const aliceShared = await aliceAuth.createSharedVault('Casa')
+    const sharedVaultId = aliceShared.id
+
+    // Registra Bob e Carol sullo stesso fake backend con logout intermedio
+    await aliceAuth.logoutAccount()
+    const bobReg = await aliceAuth.registerAccount({ inviteCode: 'i2', username: 'bob', masterPassword: 'Bob-Foresta-99!', iterations: FAST_ITERATIONS })
+    const bobUserId = bobReg.session.user.id
+    const bobExpectedFp = await computeSafetyFingerprint(bobReg.session.user.publicKey)
+
+    await aliceAuth.logoutAccount()
+    await aliceAuth.registerAccount({ inviteCode: 'i3', username: 'carol', masterPassword: 'Carol-Torrente-99!', iterations: FAST_ITERATIONS })
+
+    // Alice verifica fingerprint e invita Bob e Carol
+    await aliceAuth.logoutAccount()
+    await aliceAuth.loginAccount({ username: 'alice', masterPassword: 'Alice-Montagna-99!' })
+    const invBob = await aliceAuth.inviteUserToVault(sharedVaultId, 'bob')
+    expect(invBob.recipientFingerprint).toBe(bobExpectedFp)
+    await aliceAuth.inviteUserToVault(sharedVaultId, 'carol')
+
+    // Snapshot v1 cifrato da Alice
+    const payloadV1 = await encryptWithVaultDek(
+      JSON.stringify({ hello: 'famiglia-v1' }),
+      aliceAuth.getVaultDek(sharedVaultId)!,
+      sharedVaultId,
+      { keyVersion: 1 },
+    )
+
+    // Bob accetta invito e decifra v1
+    await aliceAuth.logoutAccount()
+    await aliceAuth.loginAccount({ username: 'bob', masterPassword: 'Bob-Foresta-99!' })
+    const bobPending = await aliceAuth.listPendingVaultInvites()
+    expect(bobPending).toHaveLength(1)
+    await aliceAuth.acceptVaultInvite(bobPending[0]!)
+    const bobOldDek = aliceAuth.getVaultDek(sharedVaultId)!
+    expect(JSON.parse(await decryptWithVaultDek(payloadV1, bobOldDek, sharedVaultId))).toEqual({
+      hello: 'famiglia-v1',
+    })
+
+    // Carol accetta invito
+    await aliceAuth.logoutAccount()
+    await aliceAuth.loginAccount({ username: 'carol', masterPassword: 'Carol-Torrente-99!' })
+    const carolPending = await aliceAuth.listPendingVaultInvites()
+    expect(carolPending).toHaveLength(1)
+    await aliceAuth.acceptVaultInvite(carolPending[0]!)
+
+    // Alice rimuove Bob -> rotazione keyVersion=2 per Alice e Carol (ECDH)
+    await aliceAuth.logoutAccount()
+    await aliceAuth.loginAccount({ username: 'alice', masterPassword: 'Alice-Montagna-99!' })
+    const rotated = await aliceAuth.removeMemberAndRotateVaultKey(sharedVaultId, bobUserId)
+    expect(rotated.keyVersion).toBe(2)
+
+    const payloadV2 = await encryptWithVaultDek(
+      JSON.stringify({ hello: 'solo-alice-e-carol' }),
+      aliceAuth.getVaultDek(sharedVaultId)!,
+      sharedVaultId,
+      { keyVersion: 2 },
+    )
+
+    // La vecchia DEK di Bob NON può decifrare il payload v2 (forward secrecy)
+    await expect(decryptWithVaultDek(payloadV2, bobOldDek, sharedVaultId)).rejects.toThrow()
+
+    // Carol effettua un nuovo login e sblocca trasparentemente la DEK ruotata via ECDH
+    await aliceAuth.logoutAccount()
+    await aliceAuth.loginAccount({ username: 'carol', masterPassword: 'Carol-Torrente-99!' })
+    const carolRotatedDek = aliceAuth.getVaultDek(sharedVaultId)!
+    expect(JSON.parse(await decryptWithVaultDek(payloadV2, carolRotatedDek, sharedVaultId))).toEqual({
+      hello: 'solo-alice-e-carol',
+    })
   })
 })

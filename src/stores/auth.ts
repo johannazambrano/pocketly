@@ -8,20 +8,26 @@ import {
   type AuthMode,
   type AuthSessionPayload,
   type CreatedInvite,
+  type CreatedVaultInvite,
   type DeviceSessionInfo,
   type InviteInfo,
   type PasswordResetTokenInfo,
+  type ReceivedVaultInvite,
+  type RemoveVaultMemberResult,
   type ServerHealthInfo,
   type VaultMembership,
+  type VaultMembersResponse,
 } from '@/services/auth/api'
 import {
   assertValidMasterPassword,
   AuthUnlockError,
   checkWebAuthnPrfEnvironment,
+  computeSafetyFingerprint,
   createWebAuthnPrfWrapper,
   decryptRecoveryBundle,
   decryptUserPrivateKey,
   deriveAccountKeys,
+  encodeEcdhWrappedDek,
   encryptRecoveryBundle,
   encryptUserPrivateKey,
   evaluateWebAuthnPrf,
@@ -29,6 +35,7 @@ import {
   generateRecoveryKey,
   generateUserEcdhKeyPair,
   generateVaultDek,
+  importUserPrivateKey,
   importVaultDekRaw,
   InvalidPinError,
   isValidPin,
@@ -39,11 +46,14 @@ import {
   unwrapKeyWithPassphrase,
   unwrapKeyWithPin,
   unwrapKeyWithPrfOutput,
+  unwrapMemberVaultDek,
   unwrapVaultDek,
+  unwrapVaultDekFromSender,
   WebAuthnPrfUnavailableError,
   wrapKeyWithPassphrase,
   wrapKeyWithPin,
   wrapVaultDek,
+  wrapVaultDekForRecipient,
   type Pbkdf2KeyWrapper,
   type WebAuthnPrfEnvInput,
   type WebAuthnPrfKeyWrapper,
@@ -159,6 +169,7 @@ export const useAuthStore = defineStore('auth', () => {
   let accessTokenExpiresAt = 0
   let masterEncKey: CryptoKey | null = null
   const vaultDeks = new Map<string, CryptoKey>()
+  const vaultKeyVersions = new Map<string, number>()
   let refreshInFlight: Promise<string | null> | null = null
 
   const isAuthenticated = computed(() => accountUser.value !== null && !accountSessionExpired.value)
@@ -173,7 +184,48 @@ export const useAuthStore = defineStore('auth', () => {
     hasAccessToken.value = false
     masterEncKey = null
     vaultDeks.clear()
+    vaultKeyVersions.clear()
     refreshInFlight = null
+  }
+
+  async function unlockVaultDeksFromList(
+    vaults: VaultMembership[],
+    user: AccountUser,
+    encKey: CryptoKey,
+    options?: { ignoreFailures?: boolean; reset?: boolean },
+  ): Promise<void> {
+    if (options?.reset) {
+      vaultDeks.clear()
+      vaultKeyVersions.clear()
+    } else {
+      const validIds = new Set(vaults.map((v) => v.id))
+      for (const id of [...vaultDeks.keys()]) {
+        if (!validIds.has(id)) {
+          vaultDeks.delete(id)
+          vaultKeyVersions.delete(id)
+        }
+      }
+    }
+
+    for (const v of vaults) {
+      if (vaultDeks.has(v.id) && vaultKeyVersions.get(v.id) === v.keyVersion) continue
+      try {
+        const dek = await unwrapMemberVaultDek(
+          {
+            vaultId: v.id,
+            wrappedDek: v.wrappedDek,
+            masterEncKey: encKey,
+            encryptedPrivateKey: user.encryptedPrivateKey,
+            username: user.username,
+          },
+          { extractable: false },
+        )
+        vaultDeks.set(v.id, dek)
+        vaultKeyVersions.set(v.id, v.keyVersion)
+      } catch (err) {
+        if (!options?.ignoreFailures) throw err
+      }
+    }
   }
 
   function clearAccountState(): void {
@@ -215,15 +267,7 @@ export const useAuthStore = defineStore('auth', () => {
         const session = await authApi.refresh()
         applySessionPayload(session)
         if (masterEncKey) {
-          for (const v of session.vaults) {
-            if (!vaultDeks.has(v.id)) {
-              try {
-                vaultDeks.set(v.id, await unwrapVaultDek(v.wrappedDek, masterEncKey, { extractable: false }))
-              } catch {
-                // La vaultDEK verrà decifrata quando l'utente inserisce la Master Password.
-              }
-            }
-          }
+          await unlockVaultDeksFromList(session.vaults, session.user, masterEncKey, { ignoreFailures: true })
         }
         return session.accessToken
       } catch (e) {
@@ -760,11 +804,13 @@ export const useAuthStore = defineStore('auth', () => {
 
     masterEncKey = derived.masterEncKey
     vaultDeks.clear()
+    vaultKeyVersions.clear()
     const personalVault = session.vaults.find((v) => v.kind === 'personal') ?? session.vaults[0]
     let personalVaultDek: CryptoKey | null = null
     for (const v of session.vaults) {
       const unwrapped = await unwrapVaultDek(v.wrappedDek, derived.masterEncKey, { extractable: false })
       vaultDeks.set(v.id, unwrapped)
+      vaultKeyVersions.set(v.id, v.keyVersion)
       if (personalVault && v.id === personalVault.id) personalVaultDek = unwrapped
     }
     if (!personalVaultDek) {
@@ -798,10 +844,7 @@ export const useAuthStore = defineStore('auth', () => {
     })
 
     masterEncKey = derived.masterEncKey
-    vaultDeks.clear()
-    for (const v of session.vaults) {
-      vaultDeks.set(v.id, await unwrapVaultDek(v.wrappedDek, derived.masterEncKey, { extractable: false }))
-    }
+    await unlockVaultDeksFromList(session.vaults, session.user, derived.masterEncKey, { reset: true })
     applySessionPayload(session)
     serverAuthMode.value = 'accounts'
 
@@ -846,8 +889,17 @@ export const useAuthStore = defineStore('auth', () => {
     let nextEncryptedPrivateKey: string
     try {
       nextEncryptedPrivateKey = await encryptUserPrivateKey(privBytes, newDerived.masterEncKey, user.username)
+      const currentPrivKey = await importUserPrivateKey(privBytes, false)
       for (const v of vaults) {
-        const extractableDek = await unwrapVaultDek(v.wrappedDek, currentDerived.masterEncKey, { extractable: true })
+        const extractableDek = await unwrapMemberVaultDek(
+          {
+            vaultId: v.id,
+            wrappedDek: v.wrappedDek,
+            masterEncKey: currentDerived.masterEncKey,
+            recipientPrivateKey: currentPrivKey,
+          },
+          { extractable: true },
+        )
         nextVaultDeks[v.id] = await wrapVaultDek(extractableDek, newDerived.masterEncKey)
         nextRamDeks.set(v.id, await unwrapVaultDek(nextVaultDeks[v.id]!, newDerived.masterEncKey, { extractable: false }))
       }
@@ -869,7 +921,9 @@ export const useAuthStore = defineStore('auth', () => {
 
     masterEncKey = newDerived.masterEncKey
     vaultDeks.clear()
+    vaultKeyVersions.clear()
     for (const [id, dek] of nextRamDeks) vaultDeks.set(id, dek)
+    for (const v of vaults) vaultKeyVersions.set(v.id, v.keyVersion)
     accountUser.value = {
       ...user,
       kdfSalt: newDerived.salt,
@@ -936,14 +990,10 @@ export const useAuthStore = defineStore('auth', () => {
     })
 
     masterEncKey = newDerived.masterEncKey
-    vaultDeks.clear()
-    for (const v of session.vaults) {
-      try {
-        vaultDeks.set(v.id, await unwrapVaultDek(v.wrappedDek, newDerived.masterEncKey, { extractable: false }))
-      } catch {
-        // I vault condivisi ri-wrappati verranno recuperati al ri-invito dal proprietario.
-      }
-    }
+    await unlockVaultDeksFromList(session.vaults, session.user, newDerived.masterEncKey, {
+      reset: true,
+      ignoreFailures: true,
+    })
     applySessionPayload(session)
     serverAuthMode.value = 'accounts'
     return { session, vaultDeks: new Map(vaultDeks) }
@@ -980,8 +1030,145 @@ export const useAuthStore = defineStore('auth', () => {
     const wrappedDek = await wrapVaultDek(extractableDek, masterEncKey)
     const created = await runWithToken((token) => authApi.createVault(token, { name, kind: 'shared', wrappedDek }))
     vaultDeks.set(created.id, await unwrapVaultDek(created.wrappedDek, masterEncKey, { extractable: false }))
+    vaultKeyVersions.set(created.id, created.keyVersion)
     accountVaults.value = [...accountVaults.value, created]
     return created
+  }
+
+  async function refreshVaults(): Promise<VaultMembership[]> {
+    const vaults = await runWithToken((token) => authApi.listVaults(token))
+    accountVaults.value = vaults
+    if (!activeVaultId.value || !vaults.some((v) => v.id === activeVaultId.value)) {
+      const personal = vaults.find((v) => v.kind === 'personal')
+      activeVaultId.value = personal?.id ?? vaults[0]?.id ?? null
+    }
+    if (masterEncKey && accountUser.value) {
+      await unlockVaultDeksFromList(vaults, accountUser.value, masterEncKey, { ignoreFailures: true })
+    }
+    return vaults
+  }
+
+  async function getShareFingerprintForUser(targetUsername: string): Promise<{
+    userId: string
+    username: string
+    publicKey: string
+    fingerprint: string
+  }> {
+    const clean = normalizeUsername(targetUsername)
+    if (!clean) throw new Error('invalid username')
+    const info = await runWithToken((token) => authApi.getUserPublicKey(token, clean))
+    const fingerprint = await computeSafetyFingerprint(info.publicKey)
+    return { ...info, fingerprint }
+  }
+
+  const listVaultMembers = (vaultId: string): Promise<VaultMembersResponse> =>
+    runWithToken((token) => authApi.listVaultMembers(token, vaultId))
+
+  async function inviteUserToVault(
+    vaultId: string,
+    targetUsername: string,
+  ): Promise<{ invite: CreatedVaultInvite; recipientFingerprint: string }> {
+    const user = accountUser.value
+    if (!masterEncKey || !user) throw new HttpAuthError()
+    const vault = accountVaults.value.find((v) => v.id === vaultId)
+    if (!vault || vault.kind !== 'shared' || vault.role !== 'owner') {
+      throw new Error('owner shared vault membership required')
+    }
+    const recipient = await getShareFingerprintForUser(targetUsername)
+    const extractableDek = await unwrapMemberVaultDek(
+      {
+        vaultId: vault.id,
+        wrappedDek: vault.wrappedDek,
+        masterEncKey,
+        encryptedPrivateKey: user.encryptedPrivateKey,
+        username: user.username,
+      },
+      { extractable: true },
+    )
+    const { ephemeralPub, wrappedDek } = await wrapVaultDekForRecipient(extractableDek, recipient.publicKey, vaultId)
+    const invite = await runWithToken((token) =>
+      authApi.inviteToVault(token, vaultId, {
+        username: recipient.username,
+        ephemeralPub,
+        wrappedDek,
+        keyVersion: vault.keyVersion,
+      }),
+    )
+    return { invite, recipientFingerprint: recipient.fingerprint }
+  }
+
+  const listPendingVaultInvites = (): Promise<ReceivedVaultInvite[]> =>
+    runWithToken((token) => authApi.listReceivedVaultInvites(token))
+
+  async function acceptVaultInvite(invite: ReceivedVaultInvite): Promise<VaultMembership> {
+    const user = accountUser.value
+    if (!masterEncKey || !user) throw new HttpAuthError()
+    const privBytes = await decryptUserPrivateKey(user.encryptedPrivateKey, masterEncKey, user.username)
+    let rewrappedForMe: string
+    try {
+      const privKey = await importUserPrivateKey(privBytes, false)
+      const sharedDek = await unwrapVaultDekFromSender(
+        invite.wrappedDek,
+        invite.ephemeralPub,
+        privKey,
+        invite.vaultId,
+        { extractable: true },
+      )
+      rewrappedForMe = await wrapVaultDek(sharedDek, masterEncKey)
+    } finally {
+      privBytes.fill(0)
+    }
+
+    const accepted = await runWithToken((token) =>
+      authApi.acceptVaultInvite(token, invite.vaultId, invite.id, { wrappedDek: rewrappedForMe }),
+    )
+    vaultDeks.set(accepted.id, await unwrapVaultDek(accepted.wrappedDek, masterEncKey, { extractable: false }))
+    vaultKeyVersions.set(accepted.id, accepted.keyVersion)
+    accountVaults.value = [...accountVaults.value.filter((v) => v.id !== accepted.id), accepted]
+    return accepted
+  }
+
+  const declineVaultInvite = (vaultId: string, inviteId: string): Promise<void> =>
+    runWithToken((token) => authApi.declineVaultInvite(token, vaultId, inviteId))
+
+  const revokeVaultInvite = (vaultId: string, inviteId: string): Promise<void> =>
+    runWithToken((token) => authApi.revokeVaultInvite(token, vaultId, inviteId))
+
+  async function removeMemberAndRotateVaultKey(vaultId: string, targetUserId: string): Promise<RemoveVaultMemberResult> {
+    const user = accountUser.value
+    if (!masterEncKey || !user) throw new HttpAuthError()
+    const membersInfo = await listVaultMembers(vaultId)
+    if (membersInfo.vault.kind !== 'shared') {
+      throw new Error('cannot rotate personal vault')
+    }
+    const remainingMembers = membersInfo.members.filter((m) => m.userId !== targetUserId)
+    const nextDekExtractable = await generateVaultDek(true)
+    const memberDeks: Record<string, string> = {}
+    for (const member of remainingMembers) {
+      if (member.userId === user.id) {
+        memberDeks[member.userId] = await wrapVaultDek(nextDekExtractable, masterEncKey)
+      } else {
+        const { ephemeralPub, wrappedDek } = await wrapVaultDekForRecipient(
+          nextDekExtractable,
+          member.publicKey,
+          vaultId,
+        )
+        memberDeks[member.userId] = encodeEcdhWrappedDek(ephemeralPub, wrappedDek)
+      }
+    }
+
+    const result = await runWithToken((token) =>
+      authApi.removeVaultMember(token, vaultId, targetUserId, {
+        expectedKeyVersion: membersInfo.vault.keyVersion,
+        memberDeks,
+      }),
+    )
+    vaultDeks.set(vaultId, await unwrapVaultDek(result.wrappedDek, masterEncKey, { extractable: false }))
+    vaultKeyVersions.set(vaultId, result.keyVersion)
+    accountVaults.value = accountVaults.value.map((v) =>
+      v.id === vaultId ? { ...v, keyVersion: result.keyVersion, wrappedDek: result.wrappedDek } : v,
+    )
+    return result
   }
 
   return {
@@ -1043,5 +1230,14 @@ export const useAuthStore = defineStore('auth', () => {
     revokeInvite,
     createPasswordReset,
     createSharedVault,
+    refreshVaults,
+    getShareFingerprintForUser,
+    listVaultMembers,
+    inviteUserToVault,
+    listPendingVaultInvites,
+    acceptVaultInvite,
+    declineVaultInvite,
+    revokeVaultInvite,
+    removeMemberAndRotateVaultKey,
   }
 })

@@ -84,7 +84,10 @@ const aboutStatus = computed(() =>
 )
 
 const securityStatus = computed(() => {
-  if (!auth.localLockEnabled) return t('settings.index.securityOff')
+  if (!auth.localLockEnabled) {
+    if (auth.isAuthenticated && auth.accountUser) return `@${auth.accountUser.username}`
+    return t('settings.index.securityOff')
+  }
   const extras: string[] = []
   if (auth.canUnlockWithBiometric) extras.push(t('settings.security.methodBiometricShort'))
   if (auth.hasPin) extras.push(t('settings.security.methodPinShort'))
@@ -109,7 +112,9 @@ const statusBySection = computed<Record<SettingsSectionId, string>>(() => ({
 const alertBySection = computed<Partial<Record<SettingsSectionId, AlertTone>>>(() => {
   const alerts: Partial<Record<SettingsSectionId, AlertTone>> = {}
   if (backup.reminderDue) alerts.dati = 'caution'
-  if (sync.enabled && sync.status === 'error') alerts.sincronizzazione = 'negative'
+  if ((sync.enabled && sync.status === 'error') || auth.accountSessionExpired) {
+    alerts.sincronizzazione = 'negative'
+  }
   if (updateReady.value || reloadPending.value) alerts.informazioni = 'accent'
   return alerts
 })

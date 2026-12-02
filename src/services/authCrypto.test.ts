@@ -4,11 +4,13 @@ import {
   AuthCryptoFormatError,
   AuthUnlockError,
   checkWebAuthnPrfEnvironment,
+  computeSafetyFingerprint,
   createWebAuthnPrfWrapper,
   decryptRecoveryBundle,
   decryptUserPrivateKey,
   deriveAccountKeys,
   derivePbkdf2Bits,
+  encodeEcdhWrappedDek,
   encryptRecoveryBundle,
   encryptUserPrivateKey,
   evaluateMasterPasswordStrength,
@@ -24,6 +26,7 @@ import {
   importUserPublicKey,
   importVaultDekRaw,
   InvalidPinError,
+  isEcdhWrappedDek,
   isIpHostname,
   isValidPin,
   LOCAL_KDF_ITERATIONS,
@@ -39,13 +42,16 @@ import {
   unwrapKeyWithPassphrase,
   unwrapKeyWithPin,
   unwrapKeyWithPrfOutput,
+  unwrapMemberVaultDek,
   unwrapVaultDek,
+  unwrapVaultDekFromSender,
   WeakMasterPasswordError,
   WebAuthnPrfUnavailableError,
   wrapKeyWithPassphrase,
   wrapKeyWithPin,
   wrapKeyWithPrfOutput,
   wrapVaultDek,
+  wrapVaultDekForRecipient,
 } from './authCrypto'
 
 const FAST_ITERATIONS = MIN_KDF_ITERATIONS
@@ -410,5 +416,67 @@ describe('authCrypto — Envelope Encryption, Master Password policy e Recovery 
 
     const otherRk = generateRecoveryKey()
     await expect(decryptRecoveryBundle(blob, otherRk)).rejects.toBeInstanceOf(AuthUnlockError)
+  })
+
+  it('calcola Safety Fingerprint deterministico da SHA-256(publicKey) e rileva alterazioni', async () => {
+    const alice = await generateUserEcdhKeyPair()
+    const bob = await generateUserEcdhKeyPair()
+
+    const fp1 = await computeSafetyFingerprint(alice.publicKey)
+    const fp2 = await computeSafetyFingerprint(alice.publicKey)
+    const fpBob = await computeSafetyFingerprint(bob.publicKey)
+
+    expect(fp1).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/)
+    expect(fp2).toBe(fp1)
+    expect(fpBob).not.toBe(fp1)
+    await expect(computeSafetyFingerprint('not-a-valid-spki')).rejects.toThrow()
+  })
+
+  it('cifra e decifra vaultDEK via ECDH P-256 effimero + HKDF legato a vaultId e supporta rotazione', async () => {
+    const alice = await generateUserEcdhKeyPair()
+    const bob = await generateUserEcdhKeyPair()
+    const carolKeys = await deriveAccountKeys('Carol-Chiave-99!', undefined, FAST_ITERATIONS)
+    const carolPair = await generateUserEcdhKeyPair()
+    const carolEncPriv = await encryptUserPrivateKey(carolPair.privateKeyPkcs8, carolKeys.masterEncKey, 'carol')
+
+    const vaultId = 'shared-vault-1'
+    const sharedDek = await generateVaultDek(true)
+    const rawOriginal = await exportVaultDekRaw(sharedDek)
+
+    const { ephemeralPub, wrappedDek } = await wrapVaultDekForRecipient(sharedDek, bob.publicKey, vaultId)
+    const bobPriv = await importUserPrivateKey(bob.privateKeyPkcs8, false)
+    const bobUnwrapped = await unwrapVaultDekFromSender(wrappedDek, ephemeralPub, bobPriv, vaultId, {
+      extractable: true,
+    })
+    expect(await exportVaultDekRaw(bobUnwrapped)).toBe(rawOriginal)
+
+    // vaultId o destinatario errato rifiutano con AuthUnlockError
+    await expect(
+      unwrapVaultDekFromSender(wrappedDek, ephemeralPub, bobPriv, 'other-vault-id'),
+    ).rejects.toBeInstanceOf(AuthUnlockError)
+    const alicePriv = await importUserPrivateKey(alice.privateKeyPkcs8, false)
+    await expect(unwrapVaultDekFromSender(wrappedDek, ephemeralPub, alicePriv, vaultId)).rejects.toBeInstanceOf(
+      AuthUnlockError,
+    )
+
+    // Rotazione DEK codificata direttamente in vault_members.wrapped_dek per altro membro (Carol)
+    const rotatedDek = await generateVaultDek(true)
+    const rotatedRaw = await exportVaultDekRaw(rotatedDek)
+    const carolShare = await wrapVaultDekForRecipient(rotatedDek, carolPair.publicKey, vaultId)
+    const storedRotated = encodeEcdhWrappedDek(carolShare.ephemeralPub, carolShare.wrappedDek)
+    expect(isEcdhWrappedDek(storedRotated)).toBe(true)
+    expect(isEcdhWrappedDek(await wrapVaultDek(rotatedDek, carolKeys.masterEncKey))).toBe(false)
+
+    const carolUnwrapped = await unwrapMemberVaultDek(
+      {
+        vaultId,
+        wrappedDek: storedRotated,
+        masterEncKey: carolKeys.masterEncKey,
+        encryptedPrivateKey: carolEncPriv,
+        username: 'carol',
+      },
+      { extractable: true },
+    )
+    expect(await exportVaultDekRaw(carolUnwrapped)).toBe(rotatedRaw)
   })
 })

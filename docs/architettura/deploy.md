@@ -8,7 +8,7 @@ source-files:
   - deploy/proxmox/pocketly-sync.service
   - deploy/proxmox/nginx/pocketly.conf
   - vite.config.ts
-verified: 2026-11-26
+verified: 2026-12-01
 ---
 
 # Architettura di Deploy e Infrastruttura
@@ -33,7 +33,7 @@ flowchart LR
 - Terminazione TLS (TLS 1.2/1.3) con il certificato emesso dalla CA locale creata con `make-cert.sh`.
 - Caching aggressivo per gli asset con hash (`/assets/*` e moduli generati `/workbox-*.js`: `Cache-Control: public, max-age=31536000, immutable`).
 - Nessun caching per `index.html`, `/sw.js` e `/push-worker.js` (`Cache-Control: no-cache, no-store, must-revalidate; Pragma: no-cache; Expires: 0`); `/manifest.webmanifest` è servito come `application/manifest+json` con `Cache-Control: no-cache, no-store, must-revalidate`.
-- Blocco `/api/`: inoltro a `http://127.0.0.1:8787` con header `Host` e `X-Real-IP` (è l'indirizzo che il server usa per il rate limiting, `client_ip`) e `Cache-Control: no-store`.
+- Blocco `/api/`: inoltro a `http://127.0.0.1:8787` con header `Host $http_host` (preserva porta e host per la verifica CSRF `Origin` vs `Host` senza `Referer`), `X-Real-IP` (è l'indirizzo che il server usa per il rate limiting, `client_ip`), passaggio trasparente di `Origin`, `Cookie` e `Set-Cookie`, `X-Content-Type-Options: nosniff` e `Cache-Control: no-store` (senza HSTS su IP con CA locale per `PKT-14`).
 - Limite dimensione body HTTP su `/api/`: `client_max_body_size 6m` (il server rifiuta comunque corpi oltre 5 MB, `MAX_BODY_BYTES`).
 - Intestazioni di sicurezza (`PKT-14`): `Content-Security-Policy` (solo file del sito), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener-Policy`, e `server_tokens off`. Le stesse intestazioni le manda Vercel (`vercel.json`). nginx non eredita gli `add_header` in un blocco che ne ha uno suo: `/index.html` le ripete tutte, gli altri blocchi almeno `nosniff`. Dettagli e motivi in [Analisi di Sicurezza](sicurezza.md).
 - La CA locale creata da `make-cert.sh` (`PKT-14`) usa ECDSA P-384 con `nameConstraints` critico ristretto al solo IP del container (ed esclusione totale dei nomi DNS, `excluded;DNS:""`), chiave `ca.key` cifrata con passphrase da tenere **fuori dal container** (sul server servono solo `ca.crt`, `pocketly.crt` e `pocketly.key`) e stampa l'impronta SHA-256 da confrontare sul dispositivo prima di installarla: vedi il punto 1 di [Analisi di Sicurezza](sicurezza.md). In caso di distribuzione pubblica o deploy su dominio proprio, al posto della CA locale si usano certificati pubblici automatici (ACME / Let's Encrypt).
@@ -88,7 +88,7 @@ server: {
 }
 ```
 
-Questo consente al frontend di effettuare chiamate a `/api/sync` e `/api/push/*` senza problemi di CORS (Cross-Origin Resource Sharing), simulando fedelmente l'ambiente di produzione.
+Questo consente al frontend di effettuare chiamate a `/api/auth/*`, `/api/vaults/*`, `/api/sync` e `/api/push/*` senza problemi di CORS (Cross-Origin Resource Sharing), simulando fedelmente l'ambiente di produzione (il proxy dev rimuove il solo attributo `Secure` dai `Set-Cookie` per consentire il test dei cookie `HttpOnly` su `http://localhost`, mentre `server/main.py` lo mantiene sempre attivo in produzione HTTPS).
 
 ---
 

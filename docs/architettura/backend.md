@@ -8,7 +8,7 @@ source-files:
   - server/test_main.py
   - server/test_db.py
   - server/test_auth.py
-verified: 2026-12-01
+verified: 2026-12-02
 ---
 
 # Architettura Backend
@@ -57,7 +57,14 @@ Tutti gli endpoint risiedono sotto il prefisso `/api/`. Il backend opera in moda
 | `GET` / `POST` / `DELETE` | `/api/admin/invites` | Bearer (`admin`) | Lista, creazione e revoca (`DELETE .../invites/{id}`) inviti monouso |
 | `POST` | `/api/admin/password-resets` | Bearer (`admin`) | Emissione token di reset monouso per utente |
 | `GET` / `POST` | `/api/vaults` | Bearer | Elenco vault accessibili e creazione nuovo vault |
-| `GET` / `PUT` | `/api/vaults/{vaultId}/sync` | Bearer (membro) | Sync cifrata E2E v1/v2 (`compression: 'gzip'` opzionale) con `ETag`/`304` e `409 Conflict` |
+| `GET` | `/api/users/{username}/public-key` | Bearer | Chiave pubblica ECDH P-256 SPKI di un utente per condivisione vault |
+| `GET` | `/api/vaults/{vaultId}/members` | Bearer (membro) | Elenco membri (`publicKey`, `role`, `keyVersion`) e inviti in attesa (solo `owner`) |
+| `POST` | `/api/vaults/{vaultId}/invites` | Bearer (`owner`) | Crea invito su vault condiviso con `ephemeralPub`, `wrappedDek` ECDH e `keyVersion` |
+| `GET` | `/api/vault-invites` | Bearer | Elenco inviti vault pendenti ricevuti dall'utente corrente (filtrati sulla `key_version` attuale) |
+| `POST` | `/api/vaults/{vaultId}/invites/{id}/accept` | Bearer (invitato) | Accetta invito con `wrappedDek` ri-cifrato sotto `masterEncKey` e aggiunge `editor` |
+| `POST` / `DELETE` | `/api/vaults/{vaultId}/invites/{id}/decline\|revoke` | Bearer | Rifiuta (`decline`, invitato) o revoca (`revoke` o `DELETE .../invites/{id}`, `owner`) un invito pendente |
+| `DELETE` | `/api/vaults/{vaultId}/members/{userId}` | Bearer (`owner`) | Rimuove `editor` (e relativi `push_devices`), revoca inviti pendenti, incrementa `key_version` e aggiorna `wrapped_dek` per i soli membri rimanenti |
+| `GET` / `PUT` | `/api/vaults/{vaultId}/sync` | Bearer (membro) | Sync cifrata E2E v1/v2 (`compression: 'gzip'` opzionale, controllo `keyVersion`) con `ETag`/`304` e `409 Conflict` |
 | `GET` | `/api/vaults/{vaultId}/push/config` | Bearer (membro) | Chiave pubblica VAPID e dispositivi del solo `vaultId` |
 | `PUT` / `DELETE` | `/api/vaults/{vaultId}/push/subscription` | Bearer (membro) | Registra o rimuove sottoscrizione Web Push del dispositivo nel vault (endpoint `https` pubblici) |
 | `PUT` | `/api/vaults/{vaultId}/push/schedule` | Bearer (membro) | Pianificazione promemoria cifrati `aes128gcm` del vault |

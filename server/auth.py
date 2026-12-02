@@ -112,6 +112,10 @@ def normalize_username(raw: object) -> Optional[str]:
 
 
 def decode_b64_fixed(value: object, expected_len: int) -> Optional[bytes]:
+    return decode_b64_range(value, expected_len, expected_len)
+
+
+def decode_b64_range(value: object, min_len: int, max_len: int) -> Optional[bytes]:
     if not isinstance(value, str) or not value or len(value) > 4096:
         return None
     normalized = value.strip().replace('-', '+').replace('_', '/')
@@ -120,7 +124,7 @@ def decode_b64_fixed(value: object, expected_len: int) -> Optional[bytes]:
         raw = base64.b64decode(normalized + pad, validate=True)
     except Exception:
         return None
-    return raw if len(raw) == expected_len else None
+    return raw if min_len <= len(raw) <= max_len else None
 
 
 def valid_non_empty_str(value: object, max_len: int = 32768) -> bool:
@@ -687,6 +691,416 @@ class AuthService:
             'keyVersion': 1,
             'role': 'owner',
             'wrappedDek': wrapped_dek,
+        }
+
+    def get_user_public_key(self, raw_username: object) -> dict:
+        username = normalize_username(raw_username)
+        if not username:
+            raise ValidationError('invalid username')
+        row = self.db.connection().execute(
+            'SELECT id, username, public_key, disabled_at FROM users WHERE username = ?',
+            (username,),
+        ).fetchone()
+        if row is None or row['disabled_at'] is not None:
+            raise NotFoundError('user not found')
+        return {
+            'userId': row['id'],
+            'username': row['username'],
+            'publicKey': row['public_key'],
+        }
+
+    def list_vault_members(self, user_id: str, vault_id: str) -> dict:
+        if not valid_vault_id(vault_id):
+            raise ValidationError('invalid vaultId')
+        conn = self.db.connection()
+        vault_row = conn.execute(
+            """
+            SELECT v.id, v.kind, v.name, v.key_version, vm.role AS my_role
+            FROM vault_members vm
+            JOIN vaults v ON v.id = vm.vault_id
+            WHERE vm.vault_id = ? AND vm.user_id = ?
+            """,
+            (vault_id, user_id),
+        ).fetchone()
+        if vault_row is None:
+            raise ForbiddenError()
+
+        member_rows = conn.execute(
+            """
+            SELECT vm.user_id, u.username, u.public_key, vm.role, vm.key_version, vm.added_at
+            FROM vault_members vm
+            JOIN users u ON u.id = vm.user_id
+            WHERE vm.vault_id = ?
+            ORDER BY CASE WHEN vm.role = 'owner' THEN 0 ELSE 1 END, vm.added_at ASC, u.username ASC
+            """,
+            (vault_id,),
+        ).fetchall()
+
+        pending_invites: list[dict] = []
+        if vault_row['my_role'] == 'owner':
+            invite_rows = conn.execute(
+                """
+                SELECT vi.id, vi.invited_user_id, u.username AS invited_username, vi.key_version, vi.created_at
+                FROM vault_invites vi
+                JOIN users u ON u.id = vi.invited_user_id
+                WHERE vi.vault_id = ? AND vi.status = 'pending' AND vi.key_version = ?
+                ORDER BY vi.created_at ASC, vi.id ASC
+                """,
+                (vault_id, int(vault_row['key_version'])),
+            ).fetchall()
+            pending_invites = [
+                {
+                    'id': row['id'],
+                    'invitedUserId': row['invited_user_id'],
+                    'invitedUsername': row['invited_username'],
+                    'keyVersion': int(row['key_version']),
+                    'createdAt': row['created_at'],
+                }
+                for row in invite_rows
+            ]
+
+        return {
+            'vault': {
+                'id': vault_row['id'],
+                'kind': vault_row['kind'],
+                'name': vault_row['name'],
+                'keyVersion': int(vault_row['key_version']),
+            },
+            'members': [
+                {
+                    'userId': row['user_id'],
+                    'username': row['username'],
+                    'publicKey': row['public_key'],
+                    'role': row['role'],
+                    'keyVersion': int(row['key_version']),
+                    'addedAt': row['added_at'],
+                }
+                for row in member_rows
+            ],
+            'pendingInvites': pending_invites,
+        }
+
+    def create_vault_invite(
+        self,
+        owner_id: str,
+        vault_id: str,
+        *,
+        username: object,
+        ephemeral_pub: object,
+        wrapped_dek: object,
+        key_version: object,
+    ) -> dict:
+        if not valid_vault_id(vault_id):
+            raise ValidationError('invalid vaultId')
+        target_username = normalize_username(username)
+        if not target_username:
+            raise ValidationError('invalid username')
+        if decode_b64_range(ephemeral_pub, 32, 2048) is None:
+            raise ValidationError('invalid ephemeralPub')
+        if not valid_non_empty_str(wrapped_dek, 4096):
+            raise ValidationError('invalid wrappedDek')
+        if not isinstance(key_version, int) or isinstance(key_version, bool) or key_version < 1:
+            raise ValidationError('invalid keyVersion')
+
+        invite_id = str(uuid.uuid4())
+        now_iso = utc_now_iso()
+        clean_ephemeral = str(ephemeral_pub).strip()
+
+        with self.db.transaction() as conn:
+            vault_row = conn.execute(
+                """
+                SELECT v.kind, v.key_version, vm.role
+                FROM vault_members vm
+                JOIN vaults v ON v.id = vm.vault_id
+                WHERE vm.vault_id = ? AND vm.user_id = ?
+                """,
+                (vault_id, owner_id),
+            ).fetchone()
+            if vault_row is None:
+                raise ForbiddenError()
+            if vault_row['role'] != 'owner':
+                raise ForbiddenError('owner role required')
+            if vault_row['kind'] != 'shared':
+                raise ValidationError('personal vault cannot be shared')
+            if int(vault_row['key_version']) != key_version:
+                raise ConflictError('vault key version mismatch', 'key_version_mismatch')
+
+            target = conn.execute(
+                'SELECT id, username, disabled_at FROM users WHERE username = ?',
+                (target_username,),
+            ).fetchone()
+            if target is None or target['disabled_at'] is not None:
+                raise NotFoundError('user not found')
+            if target['id'] == owner_id:
+                raise ValidationError('cannot invite yourself')
+
+            existing_member = conn.execute(
+                'SELECT 1 FROM vault_members WHERE vault_id = ? AND user_id = ?',
+                (vault_id, target['id']),
+            ).fetchone()
+            if existing_member is not None:
+                raise ConflictError('user is already a vault member', 'already_member')
+
+            existing_invite = conn.execute(
+                """
+                SELECT 1 FROM vault_invites
+                WHERE vault_id = ? AND invited_user_id = ? AND status = 'pending'
+                """,
+                (vault_id, target['id']),
+            ).fetchone()
+            if existing_invite is not None:
+                raise ConflictError('pending invite already exists', 'invite_already_pending')
+
+            conn.execute(
+                """
+                INSERT INTO vault_invites(
+                    id, vault_id, invited_user_id, invited_by, ephemeral_pub,
+                    wrapped_dek, key_version, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                """,
+                (
+                    invite_id,
+                    vault_id,
+                    target['id'],
+                    owner_id,
+                    clean_ephemeral,
+                    wrapped_dek,
+                    key_version,
+                    now_iso,
+                ),
+            )
+
+        return {
+            'id': invite_id,
+            'vaultId': vault_id,
+            'invitedUserId': target['id'],
+            'invitedUsername': target['username'],
+            'keyVersion': key_version,
+            'status': 'pending',
+            'createdAt': now_iso,
+        }
+
+    def list_received_vault_invites(self, user_id: str) -> list[dict]:
+        rows = self.db.connection().execute(
+            """
+            SELECT vi.id, vi.vault_id, v.name AS vault_name, v.kind AS vault_kind,
+                   vi.invited_by, u.username AS invited_by_username,
+                   vi.ephemeral_pub, vi.wrapped_dek, vi.key_version, vi.status, vi.created_at
+            FROM vault_invites vi
+            JOIN vaults v ON v.id = vi.vault_id
+            JOIN users u ON u.id = vi.invited_by
+            WHERE vi.invited_user_id = ?
+              AND vi.status = 'pending'
+              AND vi.key_version = v.key_version
+            ORDER BY vi.created_at ASC, vi.id ASC
+            """,
+            (user_id,),
+        ).fetchall()
+        return [
+            {
+                'id': row['id'],
+                'vaultId': row['vault_id'],
+                'vaultName': row['vault_name'],
+                'vaultKind': row['vault_kind'],
+                'invitedByUserId': row['invited_by'],
+                'invitedByUsername': row['invited_by_username'],
+                'ephemeralPub': row['ephemeral_pub'],
+                'wrappedDek': row['wrapped_dek'],
+                'keyVersion': int(row['key_version']),
+                'status': row['status'],
+                'createdAt': row['created_at'],
+            }
+            for row in rows
+        ]
+
+    def accept_vault_invite(
+        self,
+        user_id: str,
+        vault_id: str,
+        invite_id: str,
+        *,
+        wrapped_dek: object,
+    ) -> dict:
+        if not valid_vault_id(vault_id):
+            raise ValidationError('invalid vaultId')
+        if not valid_non_empty_str(invite_id, 128):
+            raise ValidationError('invalid inviteId')
+        if not valid_non_empty_str(wrapped_dek, 4096):
+            raise ValidationError('invalid wrappedDek')
+
+        now_iso = utc_now_iso()
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT vi.id, vi.invited_user_id, vi.key_version, vi.status,
+                       v.kind, v.name, v.key_version AS vault_key_version
+                FROM vault_invites vi
+                JOIN vaults v ON v.id = vi.vault_id
+                WHERE vi.id = ? AND vi.vault_id = ?
+                """,
+                (invite_id, vault_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError('invite not found')
+            if row['invited_user_id'] != user_id:
+                raise ForbiddenError()
+            if row['status'] != 'pending':
+                raise ConflictError('invite is no longer pending', 'invite_not_pending')
+            if row['kind'] != 'shared':
+                raise ValidationError('personal vault cannot be shared')
+            if int(row['key_version']) != int(row['vault_key_version']):
+                raise ConflictError('vault key version rotated; request a new invite', 'key_version_mismatch')
+
+            existing = conn.execute(
+                'SELECT 1 FROM vault_members WHERE vault_id = ? AND user_id = ?',
+                (vault_id, user_id),
+            ).fetchone()
+            if existing is not None:
+                raise ConflictError('user is already a vault member', 'already_member')
+
+            key_version = int(row['vault_key_version'])
+            conn.execute(
+                """
+                INSERT INTO vault_members(vault_id, user_id, role, wrapped_dek, key_version, added_at)
+                VALUES (?, ?, 'editor', ?, ?, ?)
+                """,
+                (vault_id, user_id, wrapped_dek, key_version, now_iso),
+            )
+            conn.execute(
+                "UPDATE vault_invites SET status = 'accepted' WHERE id = ?",
+                (invite_id,),
+            )
+
+        return {
+            'id': vault_id,
+            'kind': row['kind'],
+            'name': row['name'],
+            'keyVersion': key_version,
+            'role': 'editor',
+            'wrappedDek': wrapped_dek,
+        }
+
+    def dismiss_vault_invite(self, actor_id: str, vault_id: str, invite_id: str, action: str = 'decline') -> None:
+        if not valid_vault_id(vault_id):
+            raise ValidationError('invalid vaultId')
+        if not valid_non_empty_str(invite_id, 128):
+            raise ValidationError('invalid inviteId')
+        if action not in ('decline', 'revoke'):
+            raise ValidationError('invalid action')
+
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT vi.id, vi.invited_user_id, vi.status,
+                       (SELECT vm.role FROM vault_members vm WHERE vm.vault_id = vi.vault_id AND vm.user_id = ?) AS actor_role
+                FROM vault_invites vi
+                WHERE vi.id = ? AND vi.vault_id = ?
+                """,
+                (actor_id, invite_id, vault_id),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError('invite not found')
+            if action == 'decline':
+                if row['invited_user_id'] != actor_id:
+                    raise ForbiddenError()
+                next_status = 'declined'
+            else:
+                if row['actor_role'] != 'owner':
+                    raise ForbiddenError('owner role required')
+                next_status = 'revoked'
+            if row['status'] != 'pending':
+                raise ConflictError('invite is no longer pending', 'invite_not_pending')
+            conn.execute('UPDATE vault_invites SET status = ? WHERE id = ?', (next_status, invite_id))
+
+    def remove_vault_member(
+        self,
+        owner_id: str,
+        vault_id: str,
+        target_user_id: str,
+        *,
+        expected_key_version: object,
+        member_deks: object,
+    ) -> dict:
+        if not valid_vault_id(vault_id):
+            raise ValidationError('invalid vaultId')
+        if not valid_non_empty_str(target_user_id, 128):
+            raise ValidationError('invalid userId')
+        if not isinstance(expected_key_version, int) or isinstance(expected_key_version, bool) or expected_key_version < 1:
+            raise ValidationError('invalid expectedKeyVersion')
+        if not isinstance(member_deks, dict) or not member_deks:
+            raise ValidationError('invalid memberDeks')
+
+        validated_deks: dict[str, str] = {}
+        for uid, w_dek in member_deks.items():
+            if not valid_non_empty_str(uid, 128) or not valid_non_empty_str(w_dek, 4096):
+                raise ValidationError('invalid memberDeks entry')
+            validated_deks[uid] = w_dek
+
+        with self.db.transaction() as conn:
+            vault_row = conn.execute(
+                """
+                SELECT v.kind, v.key_version, vm.role
+                FROM vault_members vm
+                JOIN vaults v ON v.id = vm.vault_id
+                WHERE vm.vault_id = ? AND vm.user_id = ?
+                """,
+                (vault_id, owner_id),
+            ).fetchone()
+            if vault_row is None:
+                raise ForbiddenError()
+            if vault_row['role'] != 'owner':
+                raise ForbiddenError('owner role required')
+            if vault_row['kind'] != 'shared':
+                raise ValidationError('cannot remove member from personal vault')
+            if int(vault_row['key_version']) != expected_key_version:
+                raise ConflictError('vault key version mismatch', 'key_version_mismatch')
+            if target_user_id == owner_id:
+                raise ValidationError('cannot remove vault owner')
+
+            member_rows = conn.execute(
+                'SELECT user_id, role FROM vault_members WHERE vault_id = ?',
+                (vault_id,),
+            ).fetchall()
+            members = {row['user_id']: row['role'] for row in member_rows}
+            if target_user_id not in members:
+                raise NotFoundError('member not found')
+            if members[target_user_id] == 'owner':
+                raise ForbiddenError('cannot remove vault owner')
+
+            remaining_ids = set(members.keys()) - {target_user_id}
+            if set(validated_deks.keys()) != remaining_ids:
+                raise ValidationError('memberDeks must cover all remaining vault members')
+
+            conn.execute(
+                'DELETE FROM vault_members WHERE vault_id = ? AND user_id = ?',
+                (vault_id, target_user_id),
+            )
+            conn.execute(
+                'DELETE FROM push_devices WHERE vault_id = ? AND user_id = ?',
+                (vault_id, target_user_id),
+            )
+            conn.execute(
+                "UPDATE vault_invites SET status = 'revoked' WHERE vault_id = ? AND status = 'pending'",
+                (vault_id,),
+            )
+
+            next_key_version = expected_key_version + 1
+            conn.execute(
+                'UPDATE vaults SET key_version = ? WHERE id = ?',
+                (next_key_version, vault_id),
+            )
+            for uid, w_dek in validated_deks.items():
+                conn.execute(
+                    'UPDATE vault_members SET wrapped_dek = ?, key_version = ? WHERE vault_id = ? AND user_id = ?',
+                    (w_dek, next_key_version, vault_id, uid),
+                )
+
+        return {
+            'vaultId': vault_id,
+            'removedUserId': target_user_id,
+            'keyVersion': next_key_version,
+            'wrappedDek': validated_deks[owner_id],
         }
 
     def _create_session_unlocked(

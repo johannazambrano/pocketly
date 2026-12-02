@@ -694,6 +694,266 @@ class AuthApiV2Test(unittest.TestCase):
         self.assertNotIn('token=abc', logged)
         self.assertIn('/api/users/<redacted>/public-key', logged)
 
+    def test_condivisione_vault_inviti_e_rotazione_chiave_forward_secrecy(self):
+        alice = self.register_user('alice', role='admin', device_id='dev-alice-01')
+        bob = self.register_user('bob', role='member', device_id='dev-bob-0001')
+        carol = self.register_user('carol', role='member', device_id='dev-carol-01')
+        dave = self.register_user('dave', role='member', device_id='dev-dave-001')
+
+        alice_hdr = {'Authorization': f'Bearer {alice["accessToken"]}'}
+        bob_hdr = {'Authorization': f'Bearer {bob["accessToken"]}'}
+        carol_hdr = {'Authorization': f'Bearer {carol["accessToken"]}'}
+        dave_hdr = {'Authorization': f'Bearer {dave["accessToken"]}'}
+
+        # 1. Lookup public key
+        self.assertEqual(self.request('GET', '/api/users/bob/public-key')[0], 401)
+        st_pk, body_pk, _ = self.request('GET', '/api/users/BOB/public-key', headers=alice_hdr)
+        self.assertEqual(st_pk, 200)
+        self.assertEqual(body_pk['username'], 'bob')
+        self.assertEqual(body_pk['publicKey'], bob['body']['user']['publicKey'])
+        self.assertEqual(self.request('GET', '/api/users/nessuno/public-key', headers=alice_hdr)[0], 404)
+        self.assertEqual(self.request('GET', '/api/users/x!/public-key', headers=alice_hdr)[0], 400)
+
+        # 2. Crea vault condiviso e verifica che quello personale non sia condivisibile
+        st_sv, body_sv, _ = self.request(
+            'POST',
+            '/api/vaults',
+            {'name': 'Casa', 'kind': 'shared', 'wrappedDek': 'alice-shared-dek-v1'},
+            headers=alice_hdr,
+        )
+        self.assertEqual(st_sv, 201)
+        shared_id = body_sv['vault']['id']
+        personal_id = alice['vaultId']
+
+        self.assertEqual(
+            self.request(
+                'POST',
+                f'/api/vaults/{personal_id}/invites',
+                {'username': 'bob', 'ephemeralPub': b64_bytes(91), 'wrappedDek': 'w', 'keyVersion': 1},
+                headers=alice_hdr,
+            )[0],
+            400,
+        )
+
+        # Self-invite e keyVersion errata rifiutati
+        self.assertEqual(
+            self.request(
+                'POST',
+                f'/api/vaults/{shared_id}/invites',
+                {'username': 'alice', 'ephemeralPub': b64_bytes(91), 'wrappedDek': 'w', 'keyVersion': 1},
+                headers=alice_hdr,
+            )[0],
+            400,
+        )
+        self.assertEqual(
+            self.request(
+                'POST',
+                f'/api/vaults/{shared_id}/invites',
+                {'username': 'bob', 'ephemeralPub': b64_bytes(91), 'wrappedDek': 'w', 'keyVersion': 9},
+                headers=alice_hdr,
+            )[0],
+            409,
+        )
+
+        # 3. Inviti a Bob, Carol e Dave (con duplicato bloccato 409)
+        eph_bob = b64_bytes(91)
+        st_i_bob, inv_bob, _ = self.request(
+            'POST',
+            f'/api/vaults/{shared_id}/invites',
+            {'username': 'bob', 'ephemeralPub': eph_bob, 'wrappedDek': 'ecdh-bob-v1', 'keyVersion': 1},
+            headers=alice_hdr,
+        )
+        self.assertEqual(st_i_bob, 201)
+        self.assertEqual(
+            self.request(
+                'POST',
+                f'/api/vaults/{shared_id}/invites',
+                {'username': 'bob', 'ephemeralPub': eph_bob, 'wrappedDek': 'ecdh-bob-v1', 'keyVersion': 1},
+                headers=alice_hdr,
+            )[0],
+            409,
+        )
+
+        st_i_carol, inv_carol, _ = self.request(
+            'POST',
+            f'/api/vaults/{shared_id}/invites',
+            {'username': 'carol', 'ephemeralPub': b64_bytes(91), 'wrappedDek': 'ecdh-carol-v1', 'keyVersion': 1},
+            headers=alice_hdr,
+        )
+        self.assertEqual(st_i_carol, 201)
+
+        st_i_dave, inv_dave, _ = self.request(
+            'POST',
+            f'/api/vaults/{shared_id}/invites',
+            {'username': 'dave', 'ephemeralPub': b64_bytes(91), 'wrappedDek': 'ecdh-dave-v1', 'keyVersion': 1},
+            headers=alice_hdr,
+        )
+        self.assertEqual(st_i_dave, 201)
+
+        # Bob legge inviti ricevuti e accetta (altri utenti -> 403)
+        st_rec_b, rec_b, _ = self.request('GET', '/api/vault-invites', headers=bob_hdr)
+        self.assertEqual(st_rec_b, 200)
+        self.assertEqual(len(rec_b['invites']), 1)
+        bob_inv_id = rec_b['invites'][0]['id']
+        self.assertEqual(rec_b['invites'][0]['ephemeralPub'], eph_bob)
+
+        self.assertEqual(
+            self.request(
+                'POST',
+                f'/api/vaults/{shared_id}/invites/{bob_inv_id}/accept',
+                {'wrappedDek': 'hijack'},
+                headers=carol_hdr,
+            )[0],
+            403,
+        )
+        st_acc_b, acc_b, _ = self.request(
+            'POST',
+            f'/api/vaults/{shared_id}/invites/{bob_inv_id}/accept',
+            {'wrappedDek': 'bob-master-dek-v1'},
+            headers=bob_hdr,
+        )
+        self.assertEqual(st_acc_b, 200)
+        self.assertEqual(acc_b['vault']['role'], 'editor')
+
+        # Carol accetta, mentre il non-owner Bob non puo invitare ne vedere pendingInvites altrui
+        self.request(
+            'POST',
+            f'/api/vaults/{shared_id}/invites/{inv_carol["invite"]["id"]}/accept',
+            {'wrappedDek': 'carol-master-dek-v1'},
+            headers=carol_hdr,
+        )
+        self.assertEqual(
+            self.request(
+                'POST',
+                f'/api/vaults/{shared_id}/invites',
+                {'username': 'dave', 'ephemeralPub': b64_bytes(91), 'wrappedDek': 'x', 'keyVersion': 1},
+                headers=bob_hdr,
+            )[0],
+            403,
+        )
+        _, mem_bob, _ = self.request('GET', f'/api/vaults/{shared_id}/members', headers=bob_hdr)
+        self.assertEqual(mem_bob['pendingInvites'], [])
+        _, mem_alice, _ = self.request('GET', f'/api/vaults/{shared_id}/members', headers=alice_hdr)
+        self.assertEqual(len(mem_alice['members']), 3)
+        self.assertEqual(len(mem_alice['pendingInvites']), 1)
+
+        # Bob registra una push subscription sul vault condiviso e sincronizza v1
+        bob_push_keys = webpush.generate_vapid_keys()
+        self.assertEqual(
+            self.request(
+                'PUT',
+                f'/api/vaults/{shared_id}/push/subscription',
+                {
+                    'deviceId': 'dev-bob-0001',
+                    'endpoint': 'https://fcm.googleapis.com/fcm/send/bob-shared',
+                    'p256dh': bob_push_keys['publicKey'],
+                    'auth': webpush.b64url_encode(os.urandom(16)),
+                },
+                headers=bob_hdr,
+            )[0],
+            200,
+        )
+        self.assertEqual(
+            self.request(
+                'PUT',
+                f'/api/vaults/{shared_id}/sync',
+                {'baseVersion': 0, 'payload': PAYLOAD_V2_GZIP},
+                headers=bob_hdr,
+            )[0],
+            200,
+        )
+
+        # 4. Rimozione Bob con validazioni di sicurezza + rotazione atomica key_version -> 2
+        alice_uid = alice['body']['user']['id']
+        bob_uid = bob['body']['user']['id']
+        carol_uid = carol['body']['user']['id']
+
+        self.assertEqual(
+            self.request(
+                'DELETE',
+                f'/api/vaults/{shared_id}/members/{carol_uid}',
+                {'expectedKeyVersion': 1, 'memberDeks': {alice_uid: 'x'}},
+                headers=bob_hdr,
+            )[0],
+            403,
+        )
+        self.assertEqual(
+            self.request(
+                'DELETE',
+                f'/api/vaults/{shared_id}/members/{bob_uid}',
+                {'expectedKeyVersion': 99, 'memberDeks': {alice_uid: 'a', carol_uid: 'c'}},
+                headers=alice_hdr,
+            )[0],
+            409,
+        )
+        self.assertEqual(
+            self.request(
+                'DELETE',
+                f'/api/vaults/{shared_id}/members/{bob_uid}',
+                {'expectedKeyVersion': 1, 'memberDeks': {alice_uid: 'a'}},
+                headers=alice_hdr,
+            )[0],
+            400,
+        )
+
+        st_del, del_body, _ = self.request(
+            'DELETE',
+            f'/api/vaults/{shared_id}/members/{bob_uid}',
+            {
+                'expectedKeyVersion': 1,
+                'memberDeks': {alice_uid: 'alice-dek-v2', carol_uid: 'carol-ecdh-dek-v2'},
+            },
+            headers=alice_hdr,
+        )
+        self.assertEqual(st_del, 200, del_body)
+        self.assertEqual(del_body['keyVersion'], 2)
+
+        # Bob subito bloccato (403) su sync, push/config, members; sua push subscription rimossa
+        self.assertEqual(self.request('GET', f'/api/vaults/{shared_id}/sync', headers=bob_hdr)[0], 403)
+        self.assertEqual(self.request('GET', f'/api/vaults/{shared_id}/push/config', headers=bob_hdr)[0], 403)
+        self.assertEqual(self.request('GET', f'/api/vaults/{shared_id}/members', headers=bob_hdr)[0], 403)
+
+        _, push_cfg_after, _ = self.request('GET', f'/api/vaults/{shared_id}/push/config', headers=alice_hdr)
+        self.assertEqual(push_cfg_after['devices'], [])
+
+        # Invito pendente di Dave con vecchia keyVersion revocato
+        _, dave_pending, _ = self.request('GET', '/api/vault-invites', headers=dave_hdr)
+        self.assertEqual(dave_pending['invites'], [])
+        self.assertEqual(
+            self.request(
+                'POST',
+                f'/api/vaults/{shared_id}/invites/{inv_dave["invite"]["id"]}/accept',
+                {'wrappedDek': 'stale'},
+                headers=dave_hdr,
+            )[0],
+            409,
+        )
+
+        # Carol vede la nuova keyVersion e la wrappedDek ECDH aggiornata; sync con keyVersion=1 viene respinta 409
+        _, carol_vaults, _ = self.request('GET', '/api/vaults', headers=carol_hdr)
+        carol_shared = [v for v in carol_vaults['vaults'] if v['id'] == shared_id][0]
+        self.assertEqual(carol_shared['keyVersion'], 2)
+        self.assertEqual(carol_shared['wrappedDek'], 'carol-ecdh-dek-v2')
+
+        st_stale_put, stale_put_body, _ = self.request(
+            'PUT',
+            f'/api/vaults/{shared_id}/sync',
+            {'baseVersion': 1, 'payload': PAYLOAD_V2_GZIP},
+            headers=carol_hdr,
+        )
+        self.assertEqual(st_stale_put, 409)
+        self.assertEqual(stale_put_body['error'], 'key_version_mismatch')
+
+        payload_v2_rotated = {**PAYLOAD_V2_GZIP, 'keyVersion': 2}
+        st_v2_put, v2_put_body, _ = self.request(
+            'PUT',
+            f'/api/vaults/{shared_id}/sync',
+            {'baseVersion': 1, 'payload': payload_v2_rotated},
+            headers=alice_hdr,
+        )
+        self.assertEqual(st_v2_put, 200)
+        self.assertEqual(v2_put_body['version'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()

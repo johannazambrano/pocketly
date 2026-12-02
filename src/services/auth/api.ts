@@ -142,6 +142,71 @@ export interface PasswordResetTokenInfo {
   expiresAt: string
 }
 
+export interface UserPublicKeyInfo {
+  userId: string
+  username: string
+  publicKey: string
+}
+
+export interface VaultMemberInfo {
+  userId: string
+  username: string
+  publicKey: string
+  role: 'owner' | 'editor'
+  keyVersion: number
+  addedAt: string
+}
+
+export interface PendingOutgoingVaultInvite {
+  id: string
+  invitedUserId: string
+  invitedUsername: string
+  keyVersion: number
+  createdAt: string
+}
+
+export interface VaultMembersResponse {
+  vault: {
+    id: string
+    kind: 'personal' | 'shared'
+    name: string
+    keyVersion: number
+  }
+  members: VaultMemberInfo[]
+  pendingInvites: PendingOutgoingVaultInvite[]
+}
+
+export interface CreatedVaultInvite {
+  id: string
+  vaultId: string
+  invitedUserId: string
+  invitedUsername: string
+  keyVersion: number
+  status: 'pending'
+  createdAt: string
+}
+
+export interface ReceivedVaultInvite {
+  id: string
+  vaultId: string
+  vaultName: string
+  vaultKind: 'personal' | 'shared'
+  invitedByUserId: string
+  invitedByUsername: string
+  ephemeralPub: string
+  wrappedDek: string
+  keyVersion: number
+  status: 'pending'
+  createdAt: string
+}
+
+export interface RemoveVaultMemberResult {
+  vaultId: string
+  removedUserId: string
+  keyVersion: number
+  wrappedDek: string
+}
+
 export interface AuthApi {
   getHealth(): Promise<ServerHealthInfo>
   getKdfParams(username: string): Promise<KdfParams>
@@ -163,6 +228,28 @@ export interface AuthApi {
     accessToken: string,
     payload: { name: string; kind?: 'personal' | 'shared'; wrappedDek: string },
   ): Promise<VaultMembership>
+  getUserPublicKey(accessToken: string, username: string): Promise<UserPublicKeyInfo>
+  listVaultMembers(accessToken: string, vaultId: string): Promise<VaultMembersResponse>
+  inviteToVault(
+    accessToken: string,
+    vaultId: string,
+    payload: { username: string; ephemeralPub: string; wrappedDek: string; keyVersion: number },
+  ): Promise<CreatedVaultInvite>
+  listReceivedVaultInvites(accessToken: string): Promise<ReceivedVaultInvite[]>
+  acceptVaultInvite(
+    accessToken: string,
+    vaultId: string,
+    inviteId: string,
+    payload: { wrappedDek: string },
+  ): Promise<VaultMembership>
+  declineVaultInvite(accessToken: string, vaultId: string, inviteId: string): Promise<void>
+  revokeVaultInvite(accessToken: string, vaultId: string, inviteId: string): Promise<void>
+  removeVaultMember(
+    accessToken: string,
+    vaultId: string,
+    userId: string,
+    payload: { expectedKeyVersion: number; memberDeks: Record<string, string> },
+  ): Promise<RemoveVaultMemberResult>
 }
 
 async function parseErrorResponse(res: Response): Promise<never> {
@@ -354,6 +441,85 @@ export function createAuthApi(customCall?: HttpCall): AuthApi {
       })
       const body = await readJsonOrThrow<{ vault: VaultMembership }>(res)
       return body.vault
+    },
+
+    async getUserPublicKey(accessToken, username) {
+      const res = await call(`/users/${encodeURIComponent(username)}/public-key`, {
+        method: 'GET',
+        headers: bearerHeaders(accessToken),
+      })
+      return readJsonOrThrow<UserPublicKeyInfo>(res)
+    },
+
+    async listVaultMembers(accessToken, vaultId) {
+      const res = await call(`/vaults/${encodeURIComponent(vaultId)}/members`, {
+        method: 'GET',
+        headers: bearerHeaders(accessToken),
+      })
+      return readJsonOrThrow<VaultMembersResponse>(res)
+    },
+
+    async inviteToVault(accessToken, vaultId, payload) {
+      const res = await call(`/vaults/${encodeURIComponent(vaultId)}/invites`, {
+        method: 'POST',
+        headers: jsonHeaders(accessToken),
+        body: JSON.stringify(payload),
+      })
+      const body = await readJsonOrThrow<{ invite: CreatedVaultInvite }>(res)
+      return body.invite
+    },
+
+    async listReceivedVaultInvites(accessToken) {
+      const res = await call('/vault-invites', {
+        method: 'GET',
+        headers: bearerHeaders(accessToken),
+      })
+      const body = await readJsonOrThrow<{ invites: ReceivedVaultInvite[] }>(res)
+      return body.invites
+    },
+
+    async acceptVaultInvite(accessToken, vaultId, inviteId, payload) {
+      const res = await call(
+        `/vaults/${encodeURIComponent(vaultId)}/invites/${encodeURIComponent(inviteId)}/accept`,
+        {
+          method: 'POST',
+          headers: jsonHeaders(accessToken),
+          body: JSON.stringify(payload),
+        },
+      )
+      const body = await readJsonOrThrow<{ vault: VaultMembership }>(res)
+      return body.vault
+    },
+
+    async declineVaultInvite(accessToken, vaultId, inviteId) {
+      const res = await call(
+        `/vaults/${encodeURIComponent(vaultId)}/invites/${encodeURIComponent(inviteId)}/decline`,
+        {
+          method: 'POST',
+          headers: bearerHeaders(accessToken),
+        },
+      )
+      await readJsonOrThrow<{ ok: boolean }>(res)
+    },
+
+    async revokeVaultInvite(accessToken, vaultId, inviteId) {
+      const res = await call(
+        `/vaults/${encodeURIComponent(vaultId)}/invites/${encodeURIComponent(inviteId)}/revoke`,
+        {
+          method: 'POST',
+          headers: bearerHeaders(accessToken),
+        },
+      )
+      await readJsonOrThrow<{ ok: boolean }>(res)
+    },
+
+    async removeVaultMember(accessToken, vaultId, userId, payload) {
+      const res = await call(`/vaults/${encodeURIComponent(vaultId)}/members/${encodeURIComponent(userId)}`, {
+        method: 'DELETE',
+        headers: jsonHeaders(accessToken),
+        body: JSON.stringify(payload),
+      })
+      return readJsonOrThrow<RemoveVaultMemberResult>(res)
     },
   }
 }

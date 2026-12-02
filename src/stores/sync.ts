@@ -1,6 +1,6 @@
 import { del, get, set } from 'idb-keyval'
 import { defineStore } from 'pinia'
-import { computed, ref, watch, type WatchStopHandle } from 'vue'
+import { computed, ref, shallowRef, watch, type WatchStopHandle } from 'vue'
 import type { AuthMode } from '@/services/auth/api'
 import { CryptoUnavailableError, isCryptoAvailable, WrongPasswordError, type DerivedKey } from '@/services/backupCrypto'
 import { HttpAuthError, HttpBlockedError, HttpForbiddenError, HttpGoneError, HttpUnreachableError } from '@/services/http'
@@ -92,11 +92,11 @@ export const useSyncStore = defineStore('sync', () => {
   const available = ref<boolean | null>(null)
   const authMode = ref<AuthMode | null>(null)
   const cryptoAvailable = isCryptoAvailable()
-  const config = ref<SyncConfig | null>(null)
+  const config = shallowRef<SyncConfig | null>(null)
   const status = ref<SyncStatus>('idle')
   const problem = ref<SyncProblem | null>(null)
   /** Collegamento in attesa della scelta tra i dati del server e quelli del dispositivo. */
-  const pendingChoice = ref<PendingSyncChoice | null>(null)
+  const pendingChoice = shallowRef<PendingSyncChoice | null>(null)
 
   const enabled = computed(() => !!config.value)
   const isAccountMode = computed(() => isAccountSyncConfig(config.value))

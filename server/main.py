@@ -39,6 +39,7 @@ import re
 import sys
 import threading
 import time
+import urllib.parse
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -745,6 +746,14 @@ def push_safe(method):
 _VAULT_ROUTE_RE = re.compile(
     r'^/api/vaults/([A-Za-z0-9_-]{3,64})/(sync|push/config|push/subscription|push/schedule|push/test)$'
 )
+_USER_PUBKEY_RE = re.compile(r'^/api/users/([^/]+)/public-key$')
+_VAULT_MEMBERS_RE = re.compile(r'^/api/vaults/([A-Za-z0-9_-]{3,64})/members$')
+_VAULT_MEMBER_ITEM_RE = re.compile(r'^/api/vaults/([A-Za-z0-9_-]{3,64})/members/([A-Za-z0-9_-]{1,128})$')
+_VAULT_INVITES_RE = re.compile(r'^/api/vaults/([A-Za-z0-9_-]{3,64})/invites$')
+_VAULT_INVITE_ACTION_RE = re.compile(
+    r'^/api/vaults/([A-Za-z0-9_-]{3,64})/invites/([A-Za-z0-9_-]{1,128})/(accept|decline|revoke)$'
+)
+_VAULT_INVITE_ITEM_RE = re.compile(r'^/api/vaults/([A-Za-z0-9_-]{3,64})/invites/([A-Za-z0-9_-]{1,128})$')
 _SESSION_ITEM_RE = re.compile(r'^/api/sessions/([A-Za-z0-9_-]{1,128})$')
 _INVITE_ITEM_RE = re.compile(r'^/api/admin/invites/([A-Za-z0-9_-]{1,128})$')
 _LOG_QUERY_RE = re.compile(r'\?[^ \t\r\n]*')
@@ -896,7 +905,7 @@ def make_handler(
                 {'ETag': etag},
             )
 
-        def _handle_sync_put(self, vault_id: Optional[str] = None) -> None:
+        def _handle_sync_put(self, vault_id: Optional[str] = None, expected_key_version: Optional[int] = None) -> None:
             body = self.read_json_body()
             if body is None:
                 return
@@ -905,6 +914,17 @@ def make_handler(
             if not isinstance(base, int) or isinstance(base, bool) or not valid_payload(payload):
                 self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid body'})
                 return
+            if vault_id is not None and expected_key_version is not None:
+                payload_kv = payload.get('keyVersion')
+                if payload.get('version') == 2 and (
+                    (payload_kv is not None and payload_kv != expected_key_version)
+                    or (expected_key_version > 1 and payload_kv is None)
+                ):
+                    self.send_json(
+                        HTTPStatus.CONFLICT,
+                        {'error': 'key_version_mismatch', 'keyVersion': expected_key_version},
+                    )
+                    return
             saved, version = store.save(base, payload, vault_id=vault_id)
             self.send_json(HTTPStatus.OK if saved else HTTPStatus.CONFLICT, {'version': version})
 
@@ -999,6 +1019,64 @@ def make_handler(
                     return
                 self.send_json(HTTPStatus.OK, {'vaults': resolved_auth.list_user_vaults(claims.user_id)})
                 return
+            if path == '/api/vault-invites':
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                self.send_json(HTTPStatus.OK, {'invites': resolved_auth.list_received_vault_invites(claims.user_id)})
+                return
+
+            user_pubkey_match = _USER_PUBKEY_RE.match(path)
+            if user_pubkey_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                raw_username = urllib.parse.unquote(user_pubkey_match.group(1))
+                self.send_json(HTTPStatus.OK, resolved_auth.get_user_public_key(raw_username))
+                return
+
+            vault_members_match = _VAULT_MEMBERS_RE.match(path)
+            if vault_members_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                self.send_json(
+                    HTTPStatus.OK,
+                    resolved_auth.list_vault_members(claims.user_id, vault_members_match.group(1)),
+                )
+                return
+
+            vault_member_match = _VAULT_MEMBER_ITEM_RE.match(path)
+            if vault_member_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                result = resolved_auth.remove_vault_member(
+                    owner_id=claims.user_id,
+                    vault_id=vault_member_match.group(1),
+                    target_user_id=vault_member_match.group(2),
+                    expected_key_version=body.get('expectedKeyVersion'),
+                    member_deks=body.get('memberDeks'),
+                )
+                self.send_json(HTTPStatus.OK, result)
+                return
+
+            vault_invite_item_match = _VAULT_INVITE_ITEM_RE.match(path)
+            if vault_invite_item_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                resolved_auth.dismiss_vault_invite(
+                    claims.user_id,
+                    vault_invite_item_match.group(1),
+                    vault_invite_item_match.group(2),
+                    action='revoke',
+                )
+                self.send_json(HTTPStatus.OK, {'ok': True})
+                return
 
             vault_match = _VAULT_ROUTE_RE.match(path)
             if vault_match:
@@ -1035,15 +1113,47 @@ def make_handler(
                 self._handle_push_schedule_put()
                 return
 
+            vault_member_match = _VAULT_MEMBER_ITEM_RE.match(path)
+            if vault_member_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                result = resolved_auth.remove_vault_member(
+                    owner_id=claims.user_id,
+                    vault_id=vault_member_match.group(1),
+                    target_user_id=vault_member_match.group(2),
+                    expected_key_version=body.get('expectedKeyVersion'),
+                    member_deks=body.get('memberDeks'),
+                )
+                self.send_json(HTTPStatus.OK, result)
+                return
+
+            vault_invite_item_match = _VAULT_INVITE_ITEM_RE.match(path)
+            if vault_invite_item_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                resolved_auth.dismiss_vault_invite(
+                    claims.user_id,
+                    vault_invite_item_match.group(1),
+                    vault_invite_item_match.group(2),
+                    action='revoke',
+                )
+                self.send_json(HTTPStatus.OK, {'ok': True})
+                return
+
             vault_match = _VAULT_ROUTE_RE.match(path)
             if vault_match:
                 vault_id, sub_route = vault_match.group(1), vault_match.group(2)
                 ctx = self.require_vault_member(vault_id)
                 if ctx is None:
                     return
-                claims, _ = ctx
+                claims, membership = ctx
                 if sub_route == 'sync':
-                    self._handle_sync_put(vault_id=vault_id)
+                    self._handle_sync_put(vault_id=vault_id, expected_key_version=int(membership['keyVersion']))
                     return
                 if sub_route == 'push/subscription':
                     self._handle_push_subscription_put(vault_id=vault_id, user_id=claims.user_id)
@@ -1294,6 +1404,83 @@ def make_handler(
                 self.send_json(HTTPStatus.CREATED, {'vault': created})
                 return
 
+            vault_invites_match = _VAULT_INVITES_RE.match(path)
+            if vault_invites_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                invite = resolved_auth.create_vault_invite(
+                    owner_id=claims.user_id,
+                    vault_id=vault_invites_match.group(1),
+                    username=body.get('username'),
+                    ephemeral_pub=body.get('ephemeralPub'),
+                    wrapped_dek=body.get('wrappedDek'),
+                    key_version=body.get('keyVersion'),
+                )
+                self.send_json(HTTPStatus.CREATED, {'invite': invite})
+                return
+
+            vault_invite_action_match = _VAULT_INVITE_ACTION_RE.match(path)
+            if vault_invite_action_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                vault_id, invite_id, action = (
+                    vault_invite_action_match.group(1),
+                    vault_invite_action_match.group(2),
+                    vault_invite_action_match.group(3),
+                )
+                if action == 'accept':
+                    body = self.read_json_body()
+                    if body is None:
+                        return
+                    vault = resolved_auth.accept_vault_invite(
+                        user_id=claims.user_id,
+                        vault_id=vault_id,
+                        invite_id=invite_id,
+                        wrapped_dek=body.get('wrappedDek'),
+                    )
+                    self.send_json(HTTPStatus.OK, {'vault': vault})
+                    return
+                resolved_auth.dismiss_vault_invite(claims.user_id, vault_id, invite_id, action=action)
+                self.send_json(HTTPStatus.OK, {'ok': True})
+                return
+
+            vault_member_match = _VAULT_MEMBER_ITEM_RE.match(path)
+            if vault_member_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                result = resolved_auth.remove_vault_member(
+                    owner_id=claims.user_id,
+                    vault_id=vault_member_match.group(1),
+                    target_user_id=vault_member_match.group(2),
+                    expected_key_version=body.get('expectedKeyVersion'),
+                    member_deks=body.get('memberDeks'),
+                )
+                self.send_json(HTTPStatus.OK, result)
+                return
+
+            vault_invite_item_match = _VAULT_INVITE_ITEM_RE.match(path)
+            if vault_invite_item_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                resolved_auth.dismiss_vault_invite(
+                    claims.user_id,
+                    vault_invite_item_match.group(1),
+                    vault_invite_item_match.group(2),
+                    action='revoke',
+                )
+                self.send_json(HTTPStatus.OK, {'ok': True})
+                return
+
             vault_match = _VAULT_ROUTE_RE.match(path)
             if vault_match:
                 vault_id, sub_route = vault_match.group(1), vault_match.group(2)
@@ -1343,6 +1530,38 @@ def make_handler(
                 if not ok:
                     self.send_json(HTTPStatus.NOT_FOUND, {'error': 'invite not found'})
                     return
+                self.send_json(HTTPStatus.OK, {'ok': True})
+                return
+
+            vault_member_match = _VAULT_MEMBER_ITEM_RE.match(path)
+            if vault_member_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                body = self.read_json_body()
+                if body is None:
+                    return
+                result = resolved_auth.remove_vault_member(
+                    owner_id=claims.user_id,
+                    vault_id=vault_member_match.group(1),
+                    target_user_id=vault_member_match.group(2),
+                    expected_key_version=body.get('expectedKeyVersion'),
+                    member_deks=body.get('memberDeks'),
+                )
+                self.send_json(HTTPStatus.OK, result)
+                return
+
+            vault_invite_item_match = _VAULT_INVITE_ITEM_RE.match(path)
+            if vault_invite_item_match:
+                claims = self.require_bearer()
+                if claims is None:
+                    return
+                resolved_auth.dismiss_vault_invite(
+                    claims.user_id,
+                    vault_invite_item_match.group(1),
+                    vault_invite_item_match.group(2),
+                    action='revoke',
+                )
                 self.send_json(HTTPStatus.OK, {'ok': True})
                 return
 

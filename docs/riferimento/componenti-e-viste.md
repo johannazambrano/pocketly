@@ -32,6 +32,9 @@ source-files:
   - src/components/settings/SettingsIndex.vue
   - src/components/settings/SettingsDataSection.vue
   - src/components/settings/SettingsSecuritySection.vue
+  - src/components/settings/AccountRecoveryKeyModal.vue
+  - src/components/settings/AccountAuthPanel.vue
+  - src/components/settings/AccountManageSection.vue
   - src/components/settings/SettingsAppearanceSection.vue
   - src/components/settings/SettingsAboutSection.vue
   - src/components/EntryList.vue
@@ -188,10 +191,13 @@ Gli errori stanno sotto il campo sbagliato, non in fondo al modulo: i moduli han
 ### Impostazioni, Notifiche e Sync
 - **`settings/SettingsIndex.vue`**: Indice raggruppato delle Impostazioni in 4 aree con stile per piattaforma (celle iOS, contenitori M3 Android, barra laterale PC), righe di stato in tempo reale (backup, sync, notifiche, sicurezza/blocco locale, conteggi, lingua/tema, versione/aggiornamenti) e pallini di avviso dedicati. Il pallino è solo visivo: per «Dati e backup» un testo `sr-only` (`nav.alerts.backup`) lo dice ai lettori di schermo; per sincronizzazione e aggiornamento lo dice già la riga di stato.
 - **`settings/SettingsDataSection.vue`**: Sezione Dati e backup (`/impostazioni/dati`): backup JSON cifrato/in chiaro con ancora `#backup` e focus automatico, esportazione tabellare Excel/CSV e importazione da file Excel `.xlsx` con anteprima.
-- **`settings/SettingsSecuritySection.vue`**: Sezione Sicurezza (`/impostazioni/sicurezza`): attivazione e disattivazione del blocco locale con cifratura at-rest di `'finance-data'` e `{ serverKey, state }` in `'sync-config'`, scelta timeout auto-lock (`Immediato`, `1`, `5`, `15` min, `Solo manuale`), pulsante «Blocca ora», gestione PIN locale (6+ cifre, nota sicurezza e isolamento password manager), gestione biometria WebAuthn PRF con messaggio esplicito su indirizzi IP (es. deploy Proxmox), e cambio passphrase (con gettoni semantici di `src/style.css`).
+- **`settings/SettingsSecuritySection.vue`**: Sezione Sicurezza (`/impostazioni/sicurezza`): gestione account (`AccountManageSection`), attivazione e disattivazione del blocco locale con cifratura at-rest di `'finance-data'` e `'sync-config'`, scelta timeout auto-lock (`Immediato`, `1`, `5`, `15` min, `Solo manuale`), pulsante «Blocca ora», gestione PIN locale (6+ cifre, nota sicurezza e isolamento password manager), gestione biometria WebAuthn PRF con messaggio esplicito su indirizzi IP (es. deploy Proxmox), e cambio passphrase (con gettoni semantici di `src/style.css`).
+- **`settings/AccountRecoveryKeyModal.vue`**: Modale one-shot per la Recovery Key Zero-Knowledge con copia, download Blob `.txt` e stampa in-page `@media print` compatibile con CSP/COOP.
+- **`settings/AccountAuthPanel.vue`**: Flussi login, registrazione 2-step su invito (`one-time-code` + `new-password` ≥ 12 caratteri) e recupero account con contratti HTML per password manager.
+- **`settings/AccountManageSection.vue`**: Gestione sessione account, cambio Master Password, dispositivi collegati con revoca immediata e pannello Admin (inviti monouso e token reset).
 - **`settings/SettingsAppearanceSection.vue`**: Sezione Aspetto e lingua (`/impostazioni/aspetto`): stile piattaforma, tema chiaro/scuro, lingua e «Riarmonizza i colori».
 - **`settings/SettingsAboutSection.vue`**: Sezione Informazioni (`/impostazioni/informazioni`): versione e build, controllo aggiornamenti PWA, ricarica forzata dal server e stato privacy/archiviazione persistente.
-- **`SyncSettings.vue`**: Gestione del collegamento al server di sincronizzazione (`/impostazioni/sincronizzazione`), visualizzazione stato ETag, disconnessione pulita con revoca di iscrizione e promemoria dal server (`leaveServer`).
+- **`SyncSettings.vue`**: Gestione del collegamento al server di sincronizzazione (`/impostazioni/sincronizzazione`) tramite account Zero-Knowledge (`AccountAuthPanel`), migrazione guidata da sync legacy, visualizzazione stato e disconnessione pulita (`leaveServer`).
 - **`NotificationSettings.vue`**: Pannello di gestione notifiche browser (`/impostazioni/notifiche`), registrazione Web Push per il dispositivo corrente, avviso orizzonte temporale a 60 giorni, diagnostica limite/errori di invio calendario, toggle **modalità discreta** (`notifications.discreet` / `setDiscreet` per nascondere importi e descrizioni in notifiche locali e push) e invio notifica test. Se la prova fallisce mostra la causa detta dal servizio push (`notifications.lastTestFailure`, messaggi `notifications.testFailure.*`).
 - **`NotificationRulesEditor.vue`**: Editor dinamico per definire promemoria multipli con giorni di anticipo e orario target.
 - **`BackupReminder.vue`**: Banner (in `App.vue`, sopra ogni vista tranne l'indice delle Impostazioni e la pagina `/impostazioni/dati`, dove lo stato del backup si vede già) che ricorda di esportare una copia dei dati quando sono passati almeno 7 giorni (`REMINDER_DAYS`) dall'ultimo backup e i dati sono cambiati da allora (hash diverso); "Più tardi" lo rimanda di un giorno. «Vai al backup» non esporta: porta a `/impostazioni/dati#backup` (il router scorre al riquadro, `SettingsDataSection` gli dà il fuoco).

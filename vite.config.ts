@@ -105,7 +105,21 @@ export default defineConfig({
   ],
   server: {
     // In sviluppo il server di sincronizzazione (server/main.py) gira a parte: Vite gli passa le chiamate /api.
-    proxy: { '/api': 'http://127.0.0.1:8787' },
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8787',
+        configure(proxy) {
+          // In sviluppo locale su HTTP (`npm run dev`), i browser possono scartare il flag `Secure`:
+          // lo rimuoviamo solo nel proxy dev lasciando `server/main.py` rigoroso (`Secure` attivo) in produzione HTTPS.
+          proxy.on('proxyRes', (proxyRes) => {
+            const cookies = proxyRes.headers['set-cookie']
+            if (Array.isArray(cookies)) {
+              proxyRes.headers['set-cookie'] = cookies.map((c) => c.replace(/;\s*Secure\b/gi, ''))
+            }
+          })
+        },
+      },
+    },
   },
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },

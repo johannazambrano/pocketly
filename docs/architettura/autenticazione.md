@@ -19,6 +19,9 @@ source-files:
   - src/stores/auth.ts
   - src/components/LockScreen.vue
   - src/components/settings/SettingsSecuritySection.vue
+  - src/components/settings/AccountRecoveryKeyModal.vue
+  - src/components/settings/AccountAuthPanel.vue
+  - src/components/settings/AccountManageSection.vue
   - src/components/SyncSettings.vue
   - src/components/LoadErrorScreen.vue
   - src/views/SettingsView.vue
@@ -34,7 +37,7 @@ source-files:
   - deploy/proxmox/nginx/pocketly.conf
   - deploy/proxmox/pocketly-sync.service
   - vercel.json
-verified: 2026-12-01
+verified: 2026-12-02
 ---
 
 # Progetto e Piano Implementativo: Autenticazione (PKT-12)
@@ -113,10 +116,10 @@ flowchart TD
 - Alla creazione dell'account ogni utente genera una coppia asimmetrica **ECDH P-256** (chiave pubblica in chiaro in `users.public_key`, chiave privata PKCS#8 cifrata con `masterEncKey`, `AAD = "pocketly-privkey-v1:<username>"`, e `vaultDEK` wrappata con `AAD = "pocketly-vault-dek-v1"`).
 - **Condivisione di un vault:**
   1. Il proprietario richiede la chiave pubblica dell'invitato (`GET /api/users/{username}/public-key`).
-  2. La UI calcola e mostra un **codice di verifica breve (Safety Fingerprint)** ricavato da `SHA-256(publicKey)` (es. 4 blocchi esadecimali/numerici) verificabile di persona o via chat contro eventuali manomissioni del server.
-  3. Il client genera una coppia ECDH P-256 effimera, deriva un segreto condiviso `ECDH(ephemeralPriv, inviteePub)` → `HKDF-SHA-256` (`info="pocketly-vault-share-v1:<vaultId>"`) → AES-256-GCM, cifra `vaultDEK` e invia `{ ephemeralPub, iv, wrappedDek }` a `POST /api/vaults/{vaultId}/invites`.
-  4. L'invitato accetta l'invito: decifra `vaultDEK` con la propria chiave privata, lo ri-cifra sotto la propria `masterEncKey` e lo salva in `vault_members`. Da quel momento sincronizza lo stesso `vault_id` con le proprie credenziali e sessioni revocabili.
-- **Rimozione membro e rotazione chiave:** rimuovendo un membro, il proprietario genera una nuova `vaultDEK` (`key_version + 1`), la ri-cifra verso le chiavi pubbliche dei soli membri rimanenti (in un'unica operazione atomica su `DELETE /api/vaults/{vaultId}/members/{userId}`) e invia il successivo snapshot cifrato con la nuova chiave, garantendo *forward secrecy*.
+  2. La UI calcola e mostra un **codice di verifica breve (Safety Fingerprint)** ricavato da `SHA-256(publicKey)` (`computeSafetyFingerprint`, 4 blocchi esadecimali `XXXX-XXXX-XXXX-XXXX`) verificabile di persona o via chat contro eventuali manomissioni del server.
+  3. Il client genera una coppia ECDH P-256 effimera, deriva un segreto condiviso `ECDH(ephemeralPriv, inviteePub)` → `HKDF-SHA-256` (`info="pocketly-vault-share-v1:<vaultId>"`) → AES-256-GCM (`AAD = "pocketly-vault-share-wrap-v1:<vaultId>"`), cifra `vaultDEK` (`wrapVaultDekForRecipient`) e invia `{ username, ephemeralPub, wrappedDek, keyVersion }` a `POST /api/vaults/{vaultId}/invites`.
+  4. L'invitato elenca gli inviti su `GET /api/vault-invites` e accetta: decifra `vaultDEK` con la propria chiave privata (`unwrapVaultDekFromSender`), lo ri-cifra sotto la propria `masterEncKey` e lo salva su `POST /api/vaults/{vaultId}/invites/{id}/accept` in `vault_members`. Da quel momento sincronizza lo stesso `vault_id` con le proprie credenziali e sessioni revocabili.
+- **Rimozione membro e rotazione chiave:** rimuovendo un membro, il proprietario genera una nuova `vaultDEK` (`key_version + 1`), la ri-cifra con `masterEncKey` per sé e tramite ECDH P-256 (`encodeEcdhWrappedDek`, riconosciuta automaticamente al login/refresh/cambio password da `unwrapMemberVaultDek`) verso le chiavi pubbliche dei soli membri rimanenti in un'unica operazione atomica su `DELETE /api/vaults/{vaultId}/members/{userId}` (rimuovendo anche `push_devices` dell'utente rimosso e revocando inviti obsoleti) e invia il successivo snapshot cifrato con la nuova chiave (`PUT /api/vaults/{vaultId}/sync` rifiuta con `409 key_version_mismatch` le versioni precedenti), garantendo *forward secrecy*.
 
 ---
 
@@ -237,9 +240,12 @@ Un singolo database `POCKETLY_DATA_DIR/pocketly.db` gestito con `sqlite3` della 
 | `POST` | `/api/admin/password-resets` | Bearer (`admin`) | Emissione token di reset monouso per utente con Recovery Key |
 | `GET` / `POST` | `/api/vaults` | Bearer | Lista vault accessibili e creazione nuovo vault condiviso |
 | `GET` | `/api/users/{username}/public-key` | Bearer | Chiave pubblica ECDH P-256 per invito a vault condiviso |
-| `POST` | `/api/vaults/{vaultId}/invites` | Bearer (`owner`) | Invito con `wrapped_dek` cifrato ECDH P-256 |
-| `POST` | `/api/vaults/{vaultId}/invites/{id}/accept` | Bearer | Accettazione invito con `wrapped_dek` ri-cifrato sotto `masterEncKey` |
-| `DELETE` | `/api/vaults/{vaultId}/members/{userId}` | Bearer (`owner`) | Rimozione membro + aggiornamento atomico `wrapped_dek` (`key_version + 1`) |
+| `GET` | `/api/vaults/{vaultId}/members` | Bearer (membro) | Lista membri (`publicKey`, `role`, `keyVersion`) e inviti pendenti (solo `owner`) |
+| `POST` | `/api/vaults/{vaultId}/invites` | Bearer (`owner`) | Invito con `ephemeralPub`, `wrappedDek` cifrato ECDH P-256 e `keyVersion` |
+| `GET` | `/api/vault-invites` | Bearer | Lista inviti vault ricevuti in attesa per l'utente corrente |
+| `POST` | `/api/vaults/{vaultId}/invites/{id}/accept` | Bearer | Accettazione invito con `wrappedDek` ri-cifrato sotto `masterEncKey` |
+| `POST` / `DELETE` | `/api/vaults/{vaultId}/invites/{id}/decline\|revoke` | Bearer | Rifiuto invito (`decline`) o revoca (`revoke` / `DELETE`, `owner`) |
+| `DELETE` | `/api/vaults/{vaultId}/members/{userId}` | Bearer (`owner`) | Rimozione membro + rotazione atomica `key_version + 1` e `memberDeks` |
 | `GET` / `PUT` | `/api/vaults/{vaultId}/sync` | Bearer (membro) | Sync cifrata E2E con `ETag`/`If-None-Match` e `409 Conflict` |
 | `*` | `/api/vaults/{vaultId}/push/*` | Bearer (membro) | `config`, `subscription` (`PUT`/`DELETE`), `schedule` (`PUT`), `test` (`POST`) |
 

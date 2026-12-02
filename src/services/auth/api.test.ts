@@ -127,4 +127,95 @@ describe('auth/api e trasporto autenticato', () => {
     expect(refreshSpy).not.toHaveBeenCalled()
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  it('invoca correttamente gli endpoint di condivisione membri e inviti vault', async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+        calls.push({ url, method, body })
+
+        if (url === '/api/users/alice/public-key') {
+          return jsonResponse({ userId: 'u-alice', username: 'alice', publicKey: 'spki-alice' })
+        }
+        if (url === '/api/vaults/v-shared/members' && method === 'GET') {
+          return jsonResponse({
+            vault: { id: 'v-shared', kind: 'shared', name: 'Casa', keyVersion: 1 },
+            members: [],
+            pendingInvites: [],
+          })
+        }
+        if (url === '/api/vaults/v-shared/invites' && method === 'POST') {
+          return jsonResponse(
+            {
+              invite: {
+                id: 'inv-1',
+                vaultId: 'v-shared',
+                invitedUserId: 'u-alice',
+                invitedUsername: 'alice',
+                keyVersion: 1,
+                status: 'pending',
+                createdAt: '2026-12-02T12:00:00Z',
+              },
+            },
+            201,
+          )
+        }
+        if (url === '/api/vault-invites' && method === 'GET') {
+          return jsonResponse({ invites: [] })
+        }
+        if (url === '/api/vaults/v-shared/invites/inv-1/accept' && method === 'POST') {
+          return jsonResponse({
+            vault: { id: 'v-shared', kind: 'shared', name: 'Casa', keyVersion: 1, role: 'editor', wrappedDek: 'w' },
+          })
+        }
+        if (url === '/api/vaults/v-shared/invites/inv-1/decline' && method === 'POST') {
+          return jsonResponse({ ok: true })
+        }
+        if (url === '/api/vaults/v-shared/invites/inv-1/revoke' && method === 'POST') {
+          return jsonResponse({ ok: true })
+        }
+        if (url === '/api/vaults/v-shared/members/u-alice' && method === 'DELETE') {
+          return jsonResponse({ vaultId: 'v-shared', removedUserId: 'u-alice', keyVersion: 2, wrappedDek: 'w2' })
+        }
+        throw new Error(`unexpected ${method} ${url}`)
+      }),
+    )
+
+    const api = createAuthApi()
+    const pub = await api.getUserPublicKey('tok', 'alice')
+    expect(pub.publicKey).toBe('spki-alice')
+
+    await api.listVaultMembers('tok', 'v-shared')
+    await api.inviteToVault('tok', 'v-shared', {
+      username: 'alice',
+      ephemeralPub: 'eph',
+      wrappedDek: 'wrapped',
+      keyVersion: 1,
+    })
+    await api.listReceivedVaultInvites('tok')
+    const accepted = await api.acceptVaultInvite('tok', 'v-shared', 'inv-1', { wrappedDek: 'rewrapped' })
+    expect(accepted.role).toBe('editor')
+    await api.declineVaultInvite('tok', 'v-shared', 'inv-1')
+    await api.revokeVaultInvite('tok', 'v-shared', 'inv-1')
+    const removed = await api.removeVaultMember('tok', 'v-shared', 'u-alice', {
+      expectedKeyVersion: 1,
+      memberDeks: { 'u-owner': 'w2' },
+    })
+    expect(removed.keyVersion).toBe(2)
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET /api/users/alice/public-key',
+      'GET /api/vaults/v-shared/members',
+      'POST /api/vaults/v-shared/invites',
+      'GET /api/vault-invites',
+      'POST /api/vaults/v-shared/invites/inv-1/accept',
+      'POST /api/vaults/v-shared/invites/inv-1/decline',
+      'POST /api/vaults/v-shared/invites/inv-1/revoke',
+      'DELETE /api/vaults/v-shared/members/u-alice',
+    ])
+  })
 })

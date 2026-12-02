@@ -24,6 +24,7 @@ import {
   useAuthStore,
 } from '@/stores/auth'
 import { useUiStore } from '@/stores/ui'
+import AccountManageSection from './AccountManageSection.vue'
 
 const { t } = useI18n()
 const auth = useAuthStore()
@@ -370,6 +371,8 @@ onBeforeUnmount(clearAllSecrets)
 
 <template>
   <div class="space-y-4">
+    <AccountManageSection />
+
     <!-- Stato disattivato: attivazione blocco locale e cifratura IndexedDB at-rest -->
     <template v-if="!auth.localLockEnabled">
       <div class="card space-y-4">

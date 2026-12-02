@@ -29,16 +29,24 @@ if ! id pocketly >/dev/null 2>&1; then
 fi
 
 install -d -m 0750 -o root -g pocketly /etc/pocketly
+install -d -m 0700 -o pocketly -g pocketly /var/lib/pocketly
 if [ ! -f "$ENV_FILE" ]; then
-  KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  TOKEN_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
   umask 027
-  printf 'POCKETLY_SYNC_KEY=%s\n' "$KEY" > "$ENV_FILE"
+  printf 'POCKETLY_TOKEN_SECRET=%s\n' "$TOKEN_SECRET" > "$ENV_FILE"
   chown root:pocketly "$ENV_FILE"
   chmod 0640 "$ENV_FILE"
-  NEW_KEY=1
+  NEW_SECRET=1
 else
-  KEY="$(sed -n 's/^POCKETLY_SYNC_KEY=//p' "$ENV_FILE")"
-  NEW_KEY=0
+  chown root:pocketly "$ENV_FILE"
+  chmod 0640 "$ENV_FILE"
+  if ! grep -q '^POCKETLY_TOKEN_SECRET=' "$ENV_FILE"; then
+    TOKEN_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+    printf 'POCKETLY_TOKEN_SECRET=%s\n' "$TOKEN_SECRET" >> "$ENV_FILE"
+    NEW_SECRET=1
+  else
+    NEW_SECRET=0
+  fi
 fi
 
 # Mittente delle notifiche push: un indirizzo reale, altrimenti Apple può rifiutare le notifiche (403 BadJwtToken).
@@ -83,15 +91,16 @@ else
 fi
 
 echo
-if [ "$NEW_KEY" -eq 1 ]; then
-  echo "Chiave del server (inseriscila nelle Impostazioni dell'app su ogni dispositivo):"
+if [ "$NEW_SECRET" -eq 1 ]; then
+  echo "Segreto sessioni POCKETLY_TOKEN_SECRET generato in $ENV_FILE."
 else
-  echo "Chiave del server (già esistente, non è cambiata):"
+  echo "Configurazione in $ENV_FILE già presente e mantenuta."
 fi
 echo
-echo "    $KEY"
+echo "Per creare il primo account amministratore (invito monouso valido 1 ora):"
+echo "    sudo -u pocketly POCKETLY_DATA_DIR=/var/lib/pocketly python3 $REPO/server/cli.py --create-invite --admin"
 echo
-echo "Per rileggerla in seguito: cat $ENV_FILE"
+echo "Per gestire inviti o reset password da terminale: python3 $REPO/server/cli.py --help"
 
 if ! grep -q '^POCKETLY_VAPID_SUBJECT=' "$ENV_FILE"; then
   echo

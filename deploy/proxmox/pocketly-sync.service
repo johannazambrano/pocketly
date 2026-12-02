@@ -1,5 +1,6 @@
-# Server di sincronizzazione di Pocketly. Lo installa install-sync.sh, che sostituisce @REPO@
-# con la cartella del repository (di solito /opt/pocketly).
+# Server di sincronizzazione e account di Pocketly (SQLite WAL in /var/lib/pocketly/pocketly.db).
+# Lo installa install-sync.sh, che sostituisce @REPO@ con la cartella del repository (di solito /opt/pocketly).
+# `/etc/pocketly/sync.env` contiene `POCKETLY_TOKEN_SECRET`, eventuale `POCKETLY_VAPID_SUBJECT` e l'eventuale `POCKETLY_SYNC_KEY` di transizione.
 [Unit]
 Description=Pocketly sync server
 After=network.target
