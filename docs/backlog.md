@@ -37,7 +37,7 @@ collegamento, senza ripeterne il testo.
 | PKT-22 | Sezione Patrimonio: monitoraggio e analisi del patrimonio | da fare | media | libero |
 | PKT-23 | Nascondere gli importi con un tocco | idea da decidere | bassa | libero |
 | PKT-24 | Scegliere cosa mostrare nella Dashboard | idea da decidere | bassa | libero |
-| PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | in corso | media | Jonny |
+| PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.1 | [Fase A] Primitive crittografiche client e cifratura IndexedDB at-rest | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.2 | [Fase A] Store blocco locale, auto-lock, `LockScreen` e privacy screen | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.3 | [Fase A] Impostazioni Sicurezza (`/impostazioni/sicurezza`) e notifiche discrete | fatto nel ramo, da unire | media | Jonny |
@@ -46,7 +46,7 @@ collegamento, senza ripeterne il testo.
 | PKT-25.6 | [Fase B1] Envelope Encryption client (`vaultDEK`, Recovery Key), policy password e client API | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.7 | [Fase B1] UI Account, registrazione 2-step, gestione dispositivi/admin e deploy Proxmox | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.8 | [Fase B2] Crittografia condivisione ECDH P-256, Safety Fingerprint e API membri/inviti | fatto nel ramo, da unire | media | Jonny |
-| PKT-25.9 | [Fase B2] Storage IndexedDB multi-vault, selettore archivio e UI condivisione famiglia | da fare | media | libero |
+| PKT-25.9 | [Fase B2] Storage IndexedDB multi-vault, selettore archivio e UI condivisione famiglia | fatto nel ramo, da unire | media | Jonny |
 | PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto | — | Jonny |
 | PKT-27 | Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15) | in corso | media | Johanna |
 | PKT-28 | Interazione nativa PWA, long press e animazioni OS-adattive | da fare | media | libero |
@@ -457,7 +457,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-20 aperta dall'idea di Jonny (Johanna).
 
 ### PKT-25 — Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12)
-- **Stato:** in corso · **Priorità:** media · **Chi:** Jonny
+- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
 - **Perché:** implementare l'autenticazione progettata in `PKT-12` (blocco locale opzionale con cifratura IndexedDB at-rest, Master Password unica Zero-Knowledge con compatibilità password manager, account su invito/admin con sessioni revocabili su SQLite WAL e archivi condivisi coppia/famiglia). Tutte le specifiche crittografiche, le API, lo schema SQLite e i contratti HTML per password manager sono documentati in [Progetto e Piano Implementativo: Autenticazione](architettura/autenticazione.md). Copre inoltre i punti rimandati dall'analisi di sicurezza `PKT-14` (punto 3: dati locali in chiaro in Fase A; punto 4: sincronizzazione solo con account registrato e policy minimo 12 caratteri + robustezza Master Password in Fase B1) e realizza la Fase 3 di `PKT-18` (storage SQLite WAL multi-tenant).
 - **Sotto-task operativi:** attività ombrello scomposta in 9 sotto-task sequenziali e rilasciabili (dettaglio nella [Sezione 7 di autenticazione.md](architettura/autenticazione.md#7-piano-implementativo-a-3-fasi-guida-operativa-per-pkt-25)):
   - **Fase A (solo frontend, offline-first, rilasciabile subito):** `PKT-25.1` (crypto con `base64.ts` + `localVault` + cifratura IndexedDB at-rest di `'finance-data'` e `{ serverKey, state }` in `'sync-config'` + `finance.resetForLock()` sopra `dispose()` + rilevazione host IP), `PKT-25.2` (`useAuthStore` + boot + coda `POCKETLY_NAVIGATE` + `notifications.cleanup()` + auto-lock + `LockScreen` + privacy screen), `PKT-25.3` (`/impostazioni/sicurezza`, fallback WebAuthn PRF su IP Proxmox e notifiche discrete).
@@ -472,6 +472,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-25 presa in carico nel ramo `feature/pkt-25-autenticazione` (Jonny) e scomposta in 9 sotto-task operativi (`PKT-25.1`–`PKT-25.9`) allineati con le 3 fasi di [autenticazione.md](architettura/autenticazione.md), i punti 3–4 di `PKT-14` e la Fase 3 di `PKT-18`.
   - 2026-11-30 presa in carico (Jonny): lavoro sul ramo `feature/pkt-25-autenticazione`.
   - 2026-11-30 unito `develop` (`350a72f`, con `PKT-14` e `PKT-27` Fase 1) e aggiornati [autenticazione.md](architettura/autenticazione.md) e i sotto-task `PKT-25.1`–`PKT-25.9` per recepire CA solo-IP (`excluded;DNS:""`), cifratura at-rest di `serverKey`, minimo 12 caratteri per Master Password, CSP/Nginx/CSRF, hardening Web Push e moduli già introdotti da `PKT-27` Fase 1 (`base64.ts`, `http.ts`, `finance.dispose()`, `notifications.cleanup()`).
+  - 2026-12-02 completati tutti i 9 sotto-task (`PKT-25.1`–`PKT-25.9`: Fase A, Fase B1 e Fase B2) nel ramo `feature/pkt-25-autenticazione` (Jonny); pronto per UAT multi-vault finale e merge in `develop`.
 
 #### PKT-25.1 — [Fase A] Primitive crittografiche client e cifratura IndexedDB at-rest
 - **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
@@ -581,7 +582,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-12-02 completata nel ramo `feature/pkt-25-autenticazione` (Jonny): esteso [`src/services/authCrypto.ts`](../src/services/authCrypto.ts) con `computeSafetyFingerprint` (`SHA-256(publicKey)`), `wrapVaultDekForRecipient` / `unwrapVaultDekFromSender` (ECDH P-256 effimero + `HKDF-SHA-256` + AES-256-GCM) ed `encodeEcdhWrappedDek` / `unwrapMemberVaultDek` per decifrare trasparentemente sia wrapper `masterEncKey` sia wrapper ruotati ECDH; implementati in [`server/auth.py`](../server/auth.py) e [`server/main.py`](../server/main.py) `GET /api/users/{username}/public-key`, `GET /api/vaults/{vaultId}/members`, `POST /api/vaults/{vaultId}/invites`, `GET /api/vault-invites`, `POST /api/vaults/{vaultId}/invites/{id}/accept|decline|revoke` (`DELETE .../invites/{id}`) e `DELETE /api/vaults/{vaultId}/members/{userId}` (rimozione push, revoca inviti obsoleti, rotazione atomica `key_version + 1` e guardia `409 key_version_mismatch` su `PUT /sync`); estesi [`src/services/auth/api.ts`](../src/services/auth/api.ts) e [`src/stores/auth.ts`](../src/stores/auth.ts); aggiunti test client e server con verifica *forward secrecy* e aggiornati `mappa-codice.md`, `backend.md` e `autenticazione.md`.
 
 #### PKT-25.9 — [Fase B2] Storage IndexedDB multi-vault, selettore archivio e UI condivisione famiglia
-- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
 - **Dipendenze:** `PKT-25.8`.
 - **Perché:** permettere a chi partecipa a più archivi (es. *Personale* + *Casa/Famiglia*) di passare da un archivio all'altro senza incrociare dati locali, sync o notifiche, mantenendo zero complessità visiva per chi usa un solo archivio. Completa la **Fase B2** e chiude `PKT-25`.
 - **Come partire:** seguire [autenticazione.md §5.4 e §7 Fase B2](architettura/autenticazione.md#54-multi-vault-sul-frontend):
@@ -591,6 +592,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Fatto quando:** test unitari verificano l'isolamento multi-vault (storage, cifratura locale, sync, push e `push-worker.js`) e il cambio archivio senza perdite; verifica visiva sulle 6 combinazioni piattaforma × tema (e selettore nascosto con un solo vault); tutta la checklist (`test`, `typecheck`, `test:server`, `build`, `docs:check`) verde.
 - **Storia:**
   - 2026-11-25 aperta dalla scomposizione di `PKT-25` (Jonny).
+  - 2026-12-02 completata nel ramo `feature/pkt-25-autenticazione` (Jonny): introdotte chiavi IndexedDB namespaced per archivio in [`src/services/localVault.ts`](../src/services/localVault.ts) e [`src/services/storage.ts`](../src/services/storage.ts) (`financeDataKey`, `syncConfigKey`, `backupMetaKey`, `notificationConfigKey`, `notificationShownKey`, `migrateDefaultDataToVault` solo per vault personale e migrazione atomica at-rest su tutti i vault); estesi [`src/stores/finance.ts`](../src/stores/finance.ts), [`src/stores/backup.ts`](../src/stores/backup.ts), [`src/stores/sync.ts`](../src/stores/sync.ts) (auto-refresh su `409 key_version_mismatch`), [`src/stores/notifications.ts`](../src/stores/notifications.ts), [`src/stores/auth.ts`](../src/stores/auth.ts) (`switchVault`, `adoptVaultContext`, persistenza metadati offline `ACTIVE_VAULT_ID_KEY` / `AUTH_VAULTS_META_KEY` e switch da push `?vault=`) e [`public/push-worker.js`](../public/push-worker.js); creata [`src/components/settings/VaultSharingSection.vue`](../src/components/settings/VaultSharingSection.vue) montata in [`src/components/settings/AccountManageSection.vue`](../src/components/settings/AccountManageSection.vue) e aggiunto il selettore archivio compatto in [`src/components/AppHeader.vue`](../src/components/AppHeader.vue) (solo con ≥ 2 vault); allineate traduzioni `it`/`en`, aggiunti test multi-vault e worker, e aggiornata la documentazione completa (chiude Fase B2 e `PKT-25` sul ramo; resta verifica visiva UAT sulle 6 combinazioni piattaforma × tema prima del merge).
 
 ### PKT-26 — Blocco scroll e viewport delle modali su iPhone
 - **Stato:** fatto · **Priorità:** — · **Chi:** Jonny

@@ -12,13 +12,18 @@ import { useFormat } from '@/i18n'
 import type { CreatedInvite, DeviceSessionInfo, InviteInfo, PasswordResetTokenInfo } from '@/services/auth/api'
 import { evaluateMasterPasswordStrength, MIN_MASTER_PASSWORD_LENGTH, normalizeUsername } from '@/services/authCrypto'
 import { useAuthStore } from '@/stores/auth'
+import { useBackupStore } from '@/stores/backup'
+import { useFinanceStore } from '@/stores/finance'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useSyncStore } from '@/stores/sync'
 import { useUiStore } from '@/stores/ui'
 import { mapAccountError, SAFARI_PASSWORD_RULES } from '@/utils/authUi'
+import VaultSharingSection from './VaultSharingSection.vue'
 
 const { t, locale } = useFormat()
 const auth = useAuthStore()
+const backup = useBackupStore()
+const finance = useFinanceStore()
 const sync = useSyncStore()
 const notifications = useNotificationsStore()
 const ui = useUiStore()
@@ -147,6 +152,15 @@ async function handleLogout() {
     await notifications.leaveServer()
     await sync.disconnect()
     await auth.logoutAccount()
+    if (finance.activeVaultId !== null) {
+      notifications.cleanup()
+      backup.cleanup()
+      await finance.dispose()
+      await finance.init(locale.value, null)
+      if (!finance.loadError) {
+        await Promise.all([backup.init(null), sync.init(null), notifications.init(null)])
+      }
+    }
     clearSecrets()
     sessions.value = []
     invites.value = []
@@ -491,6 +505,9 @@ onBeforeUnmount(() => {
           </li>
         </ul>
       </div>
+
+      <!-- Condivisione archivi famiglia / coppia (ECDH P-256) -->
+      <VaultSharingSection />
 
       <!-- Pannello Admin (inviti monouso e token di reset) -->
       <div v-if="auth.isAdmin" class="space-y-4 border-t border-line-soft pt-3">

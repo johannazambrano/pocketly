@@ -3,7 +3,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, shallowRef, watch, type WatchStopHandle } from 'vue'
 import type { AuthMode } from '@/services/auth/api'
 import { CryptoUnavailableError, isCryptoAvailable, WrongPasswordError, type DerivedKey } from '@/services/backupCrypto'
-import { HttpAuthError, HttpBlockedError, HttpForbiddenError, HttpGoneError, HttpUnreachableError } from '@/services/http'
+import { HttpApiError, HttpAuthError, HttpBlockedError, HttpForbiddenError, HttpGoneError, HttpUnreachableError } from '@/services/http'
 import {
   decryptSyncConfig,
   encryptSyncConfig,
@@ -11,6 +11,7 @@ import {
   isAccountSyncConfig,
   isEncryptedSyncConfigRecord,
   SYNC_CONFIG_KEY,
+  syncConfigKey,
   type SyncConfigData,
 } from '@/services/localVault'
 import { createSyncApi, createVaultSyncApi, getSyncServerInfo } from '@/services/sync/api'
@@ -93,6 +94,7 @@ export const useSyncStore = defineStore('sync', () => {
   const authMode = ref<AuthMode | null>(null)
   const cryptoAvailable = isCryptoAvailable()
   const config = shallowRef<SyncConfig | null>(null)
+  const scopedVaultId = ref<string | null>(null)
   const status = ref<SyncStatus>('idle')
   const problem = ref<SyncProblem | null>(null)
   /** Collegamento in attesa della scelta tra i dati del server e quelli del dispositivo. */
@@ -103,15 +105,16 @@ export const useSyncStore = defineStore('sync', () => {
   const activeVaultId = computed(() => (isAccountSyncConfig(config.value) ? config.value.vaultId : null))
   const lastSyncedAt = computed(() => config.value?.state.lastSyncedAt ?? null)
 
-  async function saveConfig(next: SyncConfig | null) {
+  async function saveConfig(next: SyncConfig | null, vaultId: string | null = scopedVaultId.value) {
     config.value = next
+    const targetKey = syncConfigKey(vaultId)
     try {
       if (next) {
         const normalized: SyncConfig = { ...next, state: clonePlain(next.state) }
         const localKey = getLocalVaultKey()
-        await set(SYNC_CONFIG_KEY, localKey ? await encryptSyncConfig(normalized, localKey) : normalized)
+        await set(targetKey, localKey ? await encryptSyncConfig(normalized, localKey, vaultId) : normalized)
       } else {
-        await del(SYNC_CONFIG_KEY)
+        await del(targetKey)
       }
     } catch (e) {
       console.error('Salvataggio della configurazione di sincronizzazione non riuscito', e)
@@ -140,48 +143,84 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function runOnce() {
-    const cfg = config.value
+    let cfg = config.value
     if (!cfg) return
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       status.value = 'offline'
       return
     }
     status.value = 'syncing'
-    const accountCfg = isAccountSyncConfig(cfg)
+    const isAccount = isAccountSyncConfig(cfg)
     try {
-      const state = accountCfg
-        ? await syncOnce({
-            api: createVaultSyncApi(cfg.vaultId, useAuthStore().authenticatedCall),
+      if (isAccountSyncConfig(cfg)) {
+        const auth = useAuthStore()
+        let activeCfg = cfg
+        const latestVault = auth.accountVaults.find((v) => v.id === activeCfg.vaultId)
+        const latestDek = auth.getVaultDek(activeCfg.vaultId)
+        if (latestVault && latestDek && latestVault.keyVersion > activeCfg.keyVersion) {
+          activeCfg = { ...activeCfg, keyVersion: latestVault.keyVersion, vaultDek: latestDek }
+          cfg = activeCfg
+          await saveConfig(activeCfg)
+        }
+
+        const executeAccountSync = (targetCfg: typeof activeCfg) =>
+          syncOnce({
+            api: createVaultSyncApi(targetCfg.vaultId, auth.authenticatedCall),
             cipher: {
               kind: 'vault',
-              vaultId: cfg.vaultId,
-              vaultDek: cfg.vaultDek,
-              keyVersion: cfg.keyVersion,
+              vaultId: targetCfg.vaultId,
+              vaultDek: targetCfg.vaultDek,
+              keyVersion: targetCfg.keyVersion,
               compress: true,
             },
-            state: cfg.state,
+            state: targetCfg.state,
             getLocal: () => finance.data,
             setLocal: (data) => {
-              if (config.value === cfg) void finance.applySynced(data)
+              if (config.value === targetCfg) void finance.applySynced(data)
             },
           })
-        : await syncOnce({
-            api: createSyncApi(cfg.serverKey),
-            key: cfg.key,
-            state: cfg.state,
-            getLocal: () => finance.data,
-            setLocal: (data) => {
-              if (config.value === cfg) void finance.applySynced(data)
-            },
-          })
-      // Nel frattempo la sincronizzazione potrebbe essere stata disattivata o messa in pausa dal blocco.
-      if (config.value !== cfg) return
-      await saveConfig({ ...cfg, state })
+
+        let state: SyncState
+        try {
+          state = await executeAccountSync(activeCfg)
+        } catch (err) {
+          if (err instanceof HttpApiError && err.status === 409 && err.code === 'key_version_mismatch') {
+            await auth.refreshVaults()
+            const rotatedVault = auth.accountVaults.find((v) => v.id === activeCfg.vaultId)
+            const rotatedDek = auth.getVaultDek(activeCfg.vaultId)
+            if (rotatedVault && rotatedDek && rotatedVault.keyVersion > activeCfg.keyVersion) {
+              activeCfg = { ...activeCfg, keyVersion: rotatedVault.keyVersion, vaultDek: rotatedDek }
+              cfg = activeCfg
+              await saveConfig(activeCfg)
+              state = await executeAccountSync(activeCfg)
+            } else {
+              throw err
+            }
+          } else {
+            throw err
+          }
+        }
+        if (config.value !== activeCfg) return
+        await saveConfig({ ...activeCfg, state })
+      } else {
+        const legacyCfg = cfg
+        const state = await syncOnce({
+          api: createSyncApi(legacyCfg.serverKey),
+          key: legacyCfg.key,
+          state: legacyCfg.state,
+          getLocal: () => finance.data,
+          setLocal: (data) => {
+            if (config.value === legacyCfg) void finance.applySynced(data)
+          },
+        })
+        if (config.value !== legacyCfg) return
+        await saveConfig({ ...legacyCfg, state })
+      }
       status.value = 'synced'
       problem.value = null
     } catch (e) {
       if (config.value !== cfg) return
-      const p = problemOf(e, accountCfg)
+      const p = problemOf(e, isAccount)
       if (p === 'unknown') console.error('Sincronizzazione non riuscita', e)
       problem.value = p
       status.value = p === 'offline' ? 'offline' : 'error'
@@ -237,10 +276,14 @@ export const useSyncStore = defineStore('sync', () => {
     stopDataWatch = null
     clearInterval(periodicTimer)
     periodicTimer = undefined
-    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('online', onOnline)
-      window.removeEventListener('focus', onFocus)
+    if (listening) {
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('online', onOnline)
+        window.removeEventListener('focus', onFocus)
+      }
     }
     listening = false
   }
@@ -249,29 +292,46 @@ export const useSyncStore = defineStore('sync', () => {
   function pauseForLock() {
     stopTriggers()
     again = false
+    scopedVaultId.value = null
     config.value = null
     pendingChoice.value = null
     status.value = 'idle'
     problem.value = null
   }
 
-  async function init() {
+  async function decodeStoredSyncConfig(raw: unknown, vaultId: string | null): Promise<SyncConfig | null> {
+    if (isEncryptedSyncConfigRecord(raw)) {
+      const localKey = getLocalVaultKey()
+      if (!localKey) return null
+      try {
+        return await decryptSyncConfig(raw, localKey, vaultId)
+      } catch (e) {
+        console.error('Decifratura della configurazione di sincronizzazione non riuscita', e)
+        return null
+      }
+    }
+    return (raw as SyncConfig | undefined) ?? null
+  }
+
+  async function init(vaultId: string | null = null) {
+    stopTriggers()
+    again = false
+    const cleanId = vaultId?.trim() || null
+    scopedVaultId.value = cleanId
     try {
-      const raw = await get<unknown>(SYNC_CONFIG_KEY)
-      if (isEncryptedSyncConfigRecord(raw)) {
-        const localKey = getLocalVaultKey()
-        if (!localKey) {
-          config.value = null
+      const raw = await get<unknown>(syncConfigKey(cleanId))
+      if (raw !== undefined && raw !== null) {
+        config.value = await decodeStoredSyncConfig(raw, cleanId)
+      } else if (cleanId) {
+        const legacyRaw = await get<unknown>(SYNC_CONFIG_KEY)
+        const legacyCfg = legacyRaw !== undefined && legacyRaw !== null ? await decodeStoredSyncConfig(legacyRaw, null) : null
+        if (legacyCfg && isAccountSyncConfig(legacyCfg) && legacyCfg.vaultId === cleanId) {
+          await saveConfig(legacyCfg, cleanId)
         } else {
-          try {
-            config.value = await decryptSyncConfig(raw, localKey)
-          } catch (e) {
-            console.error('Decifratura della configurazione di sincronizzazione non riuscita', e)
-            config.value = null
-          }
+          config.value = null
         }
       } else {
-        config.value = (raw as SyncConfig | undefined) ?? null
+        config.value = null
       }
     } catch {
       config.value = null
@@ -283,6 +343,12 @@ export const useSyncStore = defineStore('sync', () => {
       startTriggers()
       await syncNow()
     }
+  }
+
+  /** Aggiorna localmente keyVersion/vaultDEK in seguito a una rotazione chiave lato proprietario. */
+  async function updateAccountVaultKey(vaultId: string, vaultDek: CryptoKey, keyVersion: number): Promise<void> {
+    if (!config.value || !isAccountSyncConfig(config.value) || config.value.vaultId !== vaultId) return
+    await saveConfig({ ...config.value, vaultDek, keyVersion })
   }
 
   // --- collegamento e scollegamento ------------------------------------------
@@ -419,6 +485,7 @@ export const useSyncStore = defineStore('sync', () => {
     choose,
     cancelChoice,
     disconnect,
+    updateAccountVaultKey,
     problemOf: (e: unknown) => problemOf(e, isAccountMode.value),
   }
 })

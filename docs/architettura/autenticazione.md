@@ -22,6 +22,8 @@ source-files:
   - src/components/settings/AccountRecoveryKeyModal.vue
   - src/components/settings/AccountAuthPanel.vue
   - src/components/settings/AccountManageSection.vue
+  - src/components/settings/VaultSharingSection.vue
+  - src/components/AppHeader.vue
   - src/components/SyncSettings.vue
   - src/components/LoadErrorScreen.vue
   - src/views/SettingsView.vue
@@ -250,10 +252,10 @@ Un singolo database `POCKETLY_DATA_DIR/pocketly.db` gestito con `sqlite3` della 
 | `*` | `/api/vaults/{vaultId}/push/*` | Bearer (membro) | `config`, `subscription` (`PUT`/`DELETE`), `schedule` (`PUT`), `test` (`POST`) |
 
 ### 5.4 Multi-Vault sul Frontend
-- Se l'utente partecipa a un solo vault (personale), la UI non mostra alcun selettore aggiuntivo (zero complessità per l'utente singolo).
-- Se l'utente partecipa a più vault (es. *Personale* + *Casa/Famiglia*), un selettore compatto consente di cambiare archivio attivo.
-- In IndexedDB le chiavi vengono namespaced per archivio (`finance-data:<vaultId>`, `sync-config:<vaultId>`), mantenendo `'finance-data'` come chiave di default/migrazione trasparente per l'archivio locale preesistente.
-- Va inoltre allineato [`public/push-worker.js`](../../public/push-worker.js): con il multi-vault, la chiave `'notifications-shown'` (o l'identificativo dei promemoria prefissato per `vaultId`) deve isolare lo stato tra archivi, mantenendo ogni URL di destinazione compatibile con `safeAppPath`.
+- Se l'utente partecipa a un solo vault (personale), la UI non mostra alcun selettore aggiuntivo in `AppHeader.vue` (zero complessità per l'utente singolo).
+- Se l'utente partecipa a più vault (es. *Personale* + *Casa/Famiglia*), `AppHeader.vue` mostra un selettore compatto che invoca `auth.switchVault(vaultId)` chiudendo e riinizializzando in isolamento `finance`, `sync`, `backup` e `notifications`. La creazione di archivi condivisi, la verifica del Safety Fingerprint e l'accettazione/gestione di inviti e membri risiedono in [`VaultSharingSection.vue`](../../src/components/settings/VaultSharingSection.vue) dentro `/impostazioni/sicurezza`.
+- In IndexedDB le chiavi vengono namespaced per archivio tramite gli helper di [`localVault.ts`](../../src/services/localVault.ts) (`financeDataKey`, `syncConfigKey`, `backupMetaKey`, `notificationConfigKey`, `notificationShownKey`, oltre ad `ACTIVE_VAULT_ID_KEY` e `AUTH_VAULTS_META_KEY` per il boot offline), mantenendo `'finance-data'` come chiave di default e `migrateDefaultDataToVault` solo per il vault personale (senza contaminare gli archivi condivisi). Le migrazioni at-rest `migrateLocalStorageToEncrypted` / `migrateLocalStorageToPlaintext` cifrano e decifrano atomicamente tutte le chiavi multi-vault esistenti.
+- [`public/push-worker.js`](../../public/push-worker.js) isola `'notifications-shown:<vaultId>'` e prefissa il `tag` per `vaultId`, mantenendo ogni URL di destinazione compatibile con `safeAppPath` (`/ricorrenti?vault=<vaultId>`) e cambiando automaticamente archivio al clic tramite `handlePushNavigate`.
 
 ---
 

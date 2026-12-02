@@ -3,12 +3,14 @@ import { createDefaultData } from '@/domain/defaults'
 import { generateLocalDataKey, randomBytes } from './authCrypto'
 import { deriveBackupKey } from './backupCrypto'
 import {
+  backupMetaKey,
   clearLocalVaultKey,
   decryptLocalJson,
   decryptSyncConfig,
   encryptLocalJson,
   encryptSyncConfig,
   FINANCE_DATA_KEY,
+  financeDataKey,
   getLocalVaultKey,
   isAccountSyncConfig,
   isEncryptedLocalRecord,
@@ -20,8 +22,11 @@ import {
   LocalVaultFormatError,
   migrateLocalStorageToEncrypted,
   migrateLocalStorageToPlaintext,
+  notificationConfigKey,
+  notificationShownKey,
   setLocalVaultKey,
   SYNC_CONFIG_KEY,
+  syncConfigKey,
   type LegacyEncryptedSyncConfigRecord,
   type LegacySyncConfigData,
   type SyncConfigData,
@@ -39,6 +44,7 @@ vi.mock('idb-keyval', () => ({
   get: vi.fn(async (key: IDBValidKey) => idbStore.get(key)),
   set: (key: IDBValidKey, value: unknown) => setSpy(key, value),
   setMany: (entries: [IDBValidKey, unknown][]) => setManySpy(entries),
+  keys: vi.fn(async () => [...idbStore.keys()]),
 }))
 
 describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
@@ -266,5 +272,52 @@ describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
       expect(back.vaultDek).toBe(vaultDek)
     }
     expect(back.state).toEqual(accountCfg.state)
+  })
+
+  it('isola e migra atomicamente le chiavi multi-vault (finance-data:<id> e sync-config:<id>)', async () => {
+    expect(financeDataKey()).toBe('finance-data')
+    expect(financeDataKey('v-casa')).toBe('finance-data:v-casa')
+    expect(syncConfigKey('v-casa')).toBe('sync-config:v-casa')
+    expect(backupMetaKey('v-casa')).toBe('backup-meta:v-casa')
+    expect(notificationConfigKey('v-casa')).toBe('notification-config:v-casa')
+    expect(notificationShownKey('v-casa')).toBe('notifications-shown:v-casa')
+
+    const localKey = await generateLocalDataKey(false)
+    const vaultDek = await generateLocalDataKey(false)
+    const dDefault = createDefaultData('it')
+    const dShared = createDefaultData('it')
+    dShared.oneTimeExpenses.push({
+      id: 'shared-exp-1',
+      name: 'Bolletta luce condivisa',
+      amount: 8500,
+      date: '2026-12-02',
+      categoryId: dShared.categories[0]!.id,
+      paymentMethodId: dShared.paymentMethods[0]!.id,
+      notes: '',
+      tagIds: [],
+    })
+
+    const sharedSync: SyncConfigData = {
+      mode: 'account',
+      vaultId: 'v-casa',
+      keyVersion: 1,
+      vaultDek,
+      state: { version: 4, base: dShared, lastSyncedAt: '2026-12-02T10:00:00Z' },
+    }
+
+    idbStore.set(FINANCE_DATA_KEY, dDefault)
+    idbStore.set(financeDataKey('v-casa'), dShared)
+    idbStore.set(syncConfigKey('v-casa'), sharedSync)
+
+    await migrateLocalStorageToEncrypted(localKey, [], ['v-casa'])
+    expect(isEncryptedLocalRecord(idbStore.get(FINANCE_DATA_KEY))).toBe(true)
+    expect(isEncryptedLocalRecord(idbStore.get(financeDataKey('v-casa')))).toBe(true)
+    expect(isEncryptedSyncConfigRecord(idbStore.get(syncConfigKey('v-casa')))).toBe(true)
+    expect(JSON.stringify(idbStore.get(financeDataKey('v-casa')))).not.toContain('Bolletta luce condivisa')
+
+    await migrateLocalStorageToPlaintext(localKey, [], ['v-casa'])
+    expect(idbStore.get(FINANCE_DATA_KEY)).toEqual(dDefault)
+    expect(idbStore.get(financeDataKey('v-casa'))).toEqual(dShared)
+    expect(idbStore.get(syncConfigKey('v-casa'))).toEqual(sharedSync)
   })
 })

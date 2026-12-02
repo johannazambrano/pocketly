@@ -30,15 +30,14 @@ import { formatDate } from '@/utils/dates'
 import { fingerprint, stableStringify } from '@/utils/hash'
 import { newId } from '@/utils/id'
 import { detectPlatform } from '@/utils/platform'
+import { notificationConfigKey, notificationShownKey } from '@/services/localVault'
 
 /** `navigator.standalone` esiste solo in Safari per iOS/iPadOS. */
 type NavigatorStandalone = Navigator & { standalone?: boolean }
 
-const CONFIG_KEY = 'notification-config'
-const SHOWN_KEY = 'notifications-shown'
 /**
  * Con le notifiche dal server attive, l'app lascia al server qualche minuto per consegnare il promemoria.
- * Se dopo questo margine il promemoria non risulta mostrato (il push-worker lo segna in SHOWN_KEY quando arriva),
+ * Se dopo questo margine il promemoria non risulta mostrato (il push-worker lo segna in `notifications-shown` quando arriva),
  * lo mostra l'app da sola: così un 403 di Apple, un server spento o un firewall non fanno perdere il promemoria.
  */
 const PUSH_GRACE_SECONDS = 10 * 60
@@ -57,6 +56,15 @@ export interface NotificationConfig {
 export const useNotificationsStore = defineStore('notifications', () => {
   const finance = useFinanceStore()
   const sync = useSyncStore()
+  const activeVaultId = ref<string | null>(null)
+
+  function currentTargetVaultId(): string | null {
+    return sync.activeVaultId ?? activeVaultId.value
+  }
+
+  function notificationTargetUrl(vaultId: string | null): string {
+    return vaultId ? `/ricorrenti?vault=${encodeURIComponent(vaultId)}` : '/ricorrenti'
+  }
 
   function resolvePushApi(): PushApi | null {
     if (!sync.enabled) return null
@@ -203,7 +211,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         lastScheduleHash: lastScheduleHash.value,
         discreet: discreet.value,
       }
-      await set(CONFIG_KEY, clonePlain(config))
+      await set(notificationConfigKey(activeVaultId.value), clonePlain(config))
     } catch (e) {
       console.error('Salvataggio configurazione notifiche non riuscito', e)
     }
@@ -354,16 +362,19 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
       const t = i18n.global.t
       const encryptedItems: EncryptedScheduledPushItem[] = []
+      const targetVaultId = currentTargetVaultId()
+      const targetUrl = notificationTargetUrl(targetVaultId)
       for (const r of reminders) {
         const formattedAmount = formatCents(r.amount, intlTag)
         const formattedDueDate = formatDate(r.dueDate, intlTag)
         const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate, discreet.value)
         const plaintext = JSON.stringify({
           id: r.id,
+          ...(targetVaultId ? { vaultId: targetVaultId } : {}),
           title: msg.title,
           body: msg.body,
-          tag: r.id,
-          url: '/ricorrenti',
+          tag: targetVaultId ? `${targetVaultId}:${r.id}` : r.id,
+          url: targetUrl,
         })
 
         for (const device of serverConfig.devices) {
@@ -458,9 +469,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
       }
       if (!due.length) return
 
+      const shownKey = notificationShownKey(currentTargetVaultId())
       let shownMap: Record<string, number> = {}
       try {
-        shownMap = (await get<Record<string, number>>(SHOWN_KEY)) || {}
+        shownMap = (await get<Record<string, number>>(shownKey)) || {}
       } catch {
         shownMap = {}
       }
@@ -471,6 +483,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
       const locale = i18n.global.locale.value
       const intlTag = LOCALES.find((l) => l.code === locale)?.intl ?? locale
       const t = i18n.global.t
+      const targetVaultId = currentTargetVaultId()
+      const targetUrl = notificationTargetUrl(targetVaultId)
 
       for (const r of unshown) {
         const formattedAmount = formatCents(r.amount, intlTag)
@@ -481,8 +495,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
           body: msg.body,
           icon: '/pwa-192x192.png',
           badge: '/badge-96x96.png',
-          tag: r.id,
-          data: { url: '/ricorrenti' },
+          tag: targetVaultId ? `${targetVaultId}:${r.id}` : r.id,
+          data: { url: targetUrl, ...(targetVaultId ? { vaultId: targetVaultId } : {}) },
         })
         if (shown) {
           shownMap[r.id] = Date.now()
@@ -493,7 +507,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       for (const [id, ts] of Object.entries(shownMap)) {
         if (ts < cutoff) delete shownMap[id]
       }
-      await set(SHOWN_KEY, clonePlain(shownMap))
+      await set(shownKey, clonePlain(shownMap))
     } catch (e) {
       console.warn('Verifica promemoria locali non riuscita', e)
     }
@@ -580,13 +594,15 @@ export const useNotificationsStore = defineStore('notifications', () => {
           }
           const cfg = await apiForTest.getConfig()
           const myDev = cfg.devices.find((d) => d.deviceId === deviceId.value)
+          const targetVaultId = currentTargetVaultId()
           if (myDev) {
             const payloadJson = JSON.stringify({
               id: `test-${Date.now()}`,
+              ...(targetVaultId ? { vaultId: targetVaultId } : {}),
               title,
               body,
-              tag: 'pocketly-test',
-              url: '/ricorrenti',
+              tag: targetVaultId ? `${targetVaultId}:pocketly-test` : 'pocketly-test',
+              url: notificationTargetUrl(targetVaultId),
             })
             const encrypted = await encryptWebPushPayload(payloadJson, myDev.p256dh, myDev.auth)
             const res = await apiForTest.sendTest(deviceId.value, encrypted)
@@ -658,9 +674,14 @@ export const useNotificationsStore = defineStore('notifications', () => {
     }
   }
 
-  /** Si esegue una volta sola: chiamate ripetute (anche in contemporanea) aspettano la stessa. */
-  function init(): Promise<void> {
-    initPromise ??= load()
+  /** Si esegue una volta sola per vault: chiamate ripetute (anche in contemporanea) aspettano la stessa. */
+  function init(vaultId: string | null = null): Promise<void> {
+    const cleanId = vaultId?.trim() || null
+    if (initPromise && activeVaultId.value !== cleanId) {
+      initPromise = null
+    }
+    activeVaultId.value = cleanId
+    initPromise ??= load(cleanId)
     return initPromise
   }
 
@@ -669,15 +690,30 @@ export const useNotificationsStore = defineStore('notifications', () => {
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
     clearInterval(reminderTimer)
     reminderTimer = undefined
+    clearTimeout(syncDebounceTimer)
+    syncDebounceTimer = undefined
     initPromise = null
+    activeVaultId.value = null
     ready.value = false
   }
 
-  async function load(): Promise<void> {
+  async function load(vaultId: string | null): Promise<void> {
     updatePermission()
 
     try {
-      const stored = await get<NotificationConfig>(CONFIG_KEY)
+      let stored = await get<NotificationConfig>(notificationConfigKey(vaultId))
+      if (!stored && vaultId) {
+        stored = await get<NotificationConfig>(notificationConfigKey(null))
+        if (stored) {
+          deviceId.value = stored.deviceId || newId()
+          enabled.value = Boolean(stored.enabled)
+          const norm = normalizeNotifications(stored.defaultRules)
+          defaultRules.value = norm.length ? norm : [{ ...DEFAULT_NOTIFICATION_RULE }]
+          lastScheduleHash.value = null
+          discreet.value = Boolean(stored.discreet)
+          await persistConfig()
+        }
+      }
       if (stored) {
         deviceId.value = stored.deviceId || newId()
         enabled.value = Boolean(stored.enabled)
@@ -689,6 +725,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
         deviceId.value = newId()
         enabled.value = false
         defaultRules.value = [{ ...DEFAULT_NOTIFICATION_RULE }]
+        lastScheduleHash.value = null
         discreet.value = false
         await persistConfig()
       }
@@ -696,6 +733,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
       deviceId.value = newId()
       enabled.value = false
       defaultRules.value = [{ ...DEFAULT_NOTIFICATION_RULE }]
+      lastScheduleHash.value = null
       discreet.value = false
     }
 

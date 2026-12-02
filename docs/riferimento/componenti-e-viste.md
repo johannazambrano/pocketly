@@ -35,6 +35,7 @@ source-files:
   - src/components/settings/AccountRecoveryKeyModal.vue
   - src/components/settings/AccountAuthPanel.vue
   - src/components/settings/AccountManageSection.vue
+  - src/components/settings/VaultSharingSection.vue
   - src/components/settings/SettingsAppearanceSection.vue
   - src/components/settings/SettingsAboutSection.vue
   - src/components/EntryList.vue
@@ -66,7 +67,7 @@ source-files:
   - src/components/SubmitButton.vue
   - src/components/UpdatePrompt.vue
   - src/components/WelcomePanel.vue
-verified: 2026-12-01
+verified: 2026-12-02
 ---
 
 # Riferimento: Componenti e Viste
@@ -194,7 +195,8 @@ Gli errori stanno sotto il campo sbagliato, non in fondo al modulo: i moduli han
 - **`settings/SettingsSecuritySection.vue`**: Sezione Sicurezza (`/impostazioni/sicurezza`): gestione account (`AccountManageSection`), attivazione e disattivazione del blocco locale con cifratura at-rest di `'finance-data'` e `'sync-config'`, scelta timeout auto-lock (`Immediato`, `1`, `5`, `15` min, `Solo manuale`), pulsante «Blocca ora», gestione PIN locale (6+ cifre, nota sicurezza e isolamento password manager), gestione biometria WebAuthn PRF con messaggio esplicito su indirizzi IP (es. deploy Proxmox), e cambio passphrase (con gettoni semantici di `src/style.css`).
 - **`settings/AccountRecoveryKeyModal.vue`**: Modale one-shot per la Recovery Key Zero-Knowledge con copia, download Blob `.txt` e stampa in-page `@media print` compatibile con CSP/COOP.
 - **`settings/AccountAuthPanel.vue`**: Flussi login, registrazione 2-step su invito (`one-time-code` + `new-password` ≥ 12 caratteri) e recupero account con contratti HTML per password manager.
-- **`settings/AccountManageSection.vue`**: Gestione sessione account, cambio Master Password, dispositivi collegati con revoca immediata e pannello Admin (inviti monouso e token reset).
+- **`settings/AccountManageSection.vue`**: Gestione sessione account, cambio Master Password, dispositivi collegati con revoca immediata, condivisione archivi (`VaultSharingSection`) e pannello Admin (inviti monouso e token reset).
+- **`settings/VaultSharingSection.vue`**: Gestione archivi condivisi coppia/famiglia in `/impostazioni/sicurezza`: controllo inviti ricevuti con accettazione/rifiuto, creazione nuovo archivio condiviso, lista membri con **Safety Fingerprint**, verifica chiave prima dell'invito e rimozione collaboratore con rotazione DEK (`key_version + 1`). Se l'utente partecipa a ≥ 2 archivi, `AppHeader.vue` mostra inoltre un selettore compatto per cambiare archivio attivo.
 - **`settings/SettingsAppearanceSection.vue`**: Sezione Aspetto e lingua (`/impostazioni/aspetto`): stile piattaforma, tema chiaro/scuro, lingua e «Riarmonizza i colori».
 - **`settings/SettingsAboutSection.vue`**: Sezione Informazioni (`/impostazioni/informazioni`): versione e build, controllo aggiornamenti PWA, ricarica forzata dal server e stato privacy/archiviazione persistente.
 - **`SyncSettings.vue`**: Gestione del collegamento al server di sincronizzazione (`/impostazioni/sincronizzazione`) tramite account Zero-Knowledge (`AccountAuthPanel`), migrazione guidata da sync legacy, visualizzazione stato e disconnessione pulita (`leaveServer`).

@@ -4,6 +4,7 @@ import { generateLocalDataKey } from './authCrypto'
 import {
   clearLocalVaultKey,
   FINANCE_DATA_KEY,
+  financeDataKey,
   isEncryptedLocalRecord,
   LocalVaultDecryptError,
   LocalVaultFormatError,
@@ -11,7 +12,7 @@ import {
   setLocalVaultKey,
 } from './localVault'
 import { NewerFormatError } from './migration'
-import { deviceDataStore, readStoredDataRaw } from './storage'
+import { deviceDataStore, migrateDefaultDataToVault, readStoredDataRaw, setActiveStorageVault } from './storage'
 
 const idbStore = new Map<string, unknown>()
 vi.mock('idb-keyval', () => ({
@@ -110,5 +111,47 @@ describe('deviceDataStore + localVault', () => {
     await deviceDataStore.save(newerData as never)
 
     await expect(deviceDataStore.load()).rejects.toBeInstanceOf(NewerFormatError)
+  })
+
+  it('isola i dati per vaultId e migra finance-data solo verso il vault personale senza inquinare altri vault', async () => {
+    setActiveStorageVault(null)
+    const key = await generateLocalDataKey(false)
+    setLocalVaultKey(key)
+
+    const personalData = createDefaultData('it')
+    personalData.oneTimeExpenses.push({
+      id: 'p1',
+      name: 'Spesa personale',
+      amount: 1200,
+      date: '2026-12-02',
+      categoryId: personalData.categories[0]!.id,
+      paymentMethodId: personalData.paymentMethods[0]!.id,
+      notes: '',
+      tagIds: [],
+    })
+    await deviceDataStore.save(personalData)
+
+    expect(await migrateDefaultDataToVault('v-personal-1')).toBe(true)
+    expect(await deviceDataStore.load('v-personal-1')).toEqual(personalData)
+    expect(await deviceDataStore.load(null)).toEqual(personalData)
+    expect(isEncryptedLocalRecord(idbStore.get(financeDataKey('v-personal-1')))).toBe(true)
+
+    // Un nuovo vault condiviso parte pulito (null) senza copiare i dati personali
+    expect(await deviceDataStore.load('v-shared-2')).toBeNull()
+    const sharedData = createDefaultData('it')
+    sharedData.oneTimeExpenses.push({
+      id: 's1',
+      name: 'Affitto casa',
+      amount: 95000,
+      date: '2026-12-02',
+      categoryId: sharedData.categories[0]!.id,
+      paymentMethodId: sharedData.paymentMethods[0]!.id,
+      notes: '',
+      tagIds: [],
+    })
+    await deviceDataStore.save(sharedData, 'v-shared-2')
+    expect(await deviceDataStore.load('v-shared-2')).toEqual(sharedData)
+    expect(await deviceDataStore.load('v-personal-1')).toEqual(personalData)
+    setActiveStorageVault(null)
   })
 })

@@ -164,6 +164,7 @@ async function handleLogin() {
     if (personal) {
       const dek = vaultDeks.get(personal.id)
       if (dek) {
+        await auth.adoptVaultContext(personal.id)
         await detachLegacyIfNeeded()
         const outcome = await sync.connectAccountVault(personal.id, dek, personal.keyVersion)
         if (outcome === 'done') {
@@ -237,6 +238,7 @@ async function handleRecover() {
     if (personal) {
       const dek = vaultDeks.get(personal.id)
       if (dek) {
+        await auth.adoptVaultContext(personal.id)
         await detachLegacyIfNeeded()
         const outcome = await sync.connectAccountVault(personal.id, dek, personal.keyVersion)
         if (outcome === 'done') {

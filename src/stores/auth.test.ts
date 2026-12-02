@@ -13,8 +13,10 @@ import {
 import { encryptWithVaultDek, decryptWithVaultDek } from '@/services/backupCrypto'
 import { deriveBackupKey } from '@/services/backupCrypto'
 import {
+  ACTIVE_VAULT_ID_KEY,
   clearLocalVaultKey,
   FINANCE_DATA_KEY,
+  financeDataKey,
   getLocalVaultKey,
   isEncryptedLocalRecord,
   isEncryptedSyncConfigRecord,
@@ -22,7 +24,7 @@ import {
   type SyncConfigData,
 } from '@/services/localVault'
 import { createDefaultData } from '@/domain/defaults'
-import { AUTH_LOCAL_CONFIG_KEY, isSafeAppPath, useAuthStore } from './auth'
+import { AUTH_LOCAL_CONFIG_KEY, AUTH_VAULTS_META_KEY, isSafeAppPath, useAuthStore } from './auth'
 import { useBackupStore } from './backup'
 import { useFinanceStore } from './finance'
 import { useNotificationsStore } from './notifications'
@@ -1068,5 +1070,100 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     expect(JSON.parse(await decryptWithVaultDek(payloadV2, carolRotatedDek, sharedVaultId))).toEqual({
       hello: 'solo-alice-e-carol',
     })
+  })
+
+  it('isola FinanceData in IndexedDB al cambio archivio (switchVault) e apre il vault giusto da push', async () => {
+    const auth = useAuthStore()
+    const finance = useFinanceStore()
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === '/api/health') {
+          return new Response(JSON.stringify({ service: 'pocketly-sync', api: 2, authMode: 'accounts' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        throw new Error(`unexpected ${url}`)
+      }),
+    )
+
+    const fakeSession = {
+      accessToken: 'tok-mv-1',
+      expiresIn: 900,
+      sessionId: 's-mv-1',
+      user: {
+        id: 'u-1',
+        username: 'alice',
+        role: 'admin' as const,
+        kdfSalt: 'c2FsdA==',
+        kdfIterations: 600_000,
+        publicKey: 'pub',
+        encryptedPrivateKey: 'priv',
+      },
+      vaults: [
+        { id: 'v-pers', kind: 'personal' as const, name: 'Personale', keyVersion: 1, role: 'owner' as const, wrappedDek: 'w1' },
+        { id: 'v-fam', kind: 'shared' as const, name: 'Casa', keyVersion: 1, role: 'owner' as const, wrappedDek: 'w2' },
+      ],
+    }
+
+    // Simula dati preesistenti nella chiave di default e crea accountVaults
+    const initialPers = createDefaultData('it')
+    initialPers.oneTimeExpenses.push({
+      id: 'exp-pers-1',
+      name: 'Spesa personale v1',
+      amount: 1500,
+      date: '2026-12-02',
+      categoryId: initialPers.categories[0]!.id,
+      paymentMethodId: initialPers.paymentMethods[0]!.id,
+      notes: '',
+      tagIds: [],
+    })
+    idbStore.set(FINANCE_DATA_KEY, initialPers)
+
+    await auth.init()
+    await auth.startUnlockedSession('it')
+    expect(finance.data.oneTimeExpenses.map((e) => e.name)).toEqual(['Spesa personale v1'])
+
+    // Popola i due vault in stato autenticato e migra Personale sotto finance-data:v-pers
+    auth.accountUser = fakeSession.user
+    auth.accountVaults = fakeSession.vaults
+    await auth.adoptVaultContext('v-pers')
+    expect(idbStore.get(ACTIVE_VAULT_ID_KEY)).toBe('v-pers')
+    expect((idbStore.get(AUTH_VAULTS_META_KEY) as unknown[]).length).toBe(2)
+
+    // Passa a Casa -> carica archivio pulito separato da Personale
+    await auth.switchVault('v-fam', 'it')
+    expect(auth.activeVaultId).toBe('v-fam')
+    expect(finance.activeVaultId).toBe('v-fam')
+    expect(finance.data.oneTimeExpenses).toEqual([])
+
+    finance.saveOneTime({
+      name: 'Spesa Casa condivisa',
+      amount: 4200,
+      date: '2026-12-02',
+      categoryId: finance.data.categories[0]!.id,
+      paymentMethodId: finance.data.paymentMethods[0]!.id,
+      notes: '',
+      tagIds: [],
+    })
+    await finance.flush()
+    expect(JSON.stringify(idbStore.get(financeDataKey('v-fam')))).toContain('Spesa Casa condivisa')
+    expect(JSON.stringify(idbStore.get(financeDataKey('v-pers')))).not.toContain('Spesa Casa condivisa')
+
+    // Torna a Personale -> ritrova la spesa personale originale intatta
+    await auth.switchVault('v-pers', 'it')
+    expect(finance.data.oneTimeExpenses.map((e) => e.name)).toEqual(['Spesa personale v1'])
+
+    // Notifica con ?vault=v-fam cambia archivio prima di navigare
+    const navCalls: string[] = []
+    auth.handlePushNavigate('/ricorrenti?vault=v-fam', async (p) => {
+      navCalls.push(p)
+    })
+    await vi.waitFor(() => expect(navCalls).toEqual(['/ricorrenti?vault=v-fam']))
+    expect(auth.activeVaultId).toBe('v-fam')
+    expect(finance.data.oneTimeExpenses.map((e) => e.name)).toEqual(['Spesa Casa condivisa'])
   })
 })

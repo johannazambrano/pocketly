@@ -13,6 +13,44 @@ import { CryptoUnavailableError, isCryptoAvailable, type DerivedKey } from './ba
 
 export const FINANCE_DATA_KEY = 'finance-data'
 export const SYNC_CONFIG_KEY = 'sync-config'
+export const ACTIVE_VAULT_ID_KEY = 'active-vault-id'
+
+export function financeDataKey(vaultId?: string | null): string {
+  const clean = typeof vaultId === 'string' ? vaultId.trim() : ''
+  return clean ? `${FINANCE_DATA_KEY}:${clean}` : FINANCE_DATA_KEY
+}
+
+export function syncConfigKey(vaultId?: string | null): string {
+  const clean = typeof vaultId === 'string' ? vaultId.trim() : ''
+  return clean ? `${SYNC_CONFIG_KEY}:${clean}` : SYNC_CONFIG_KEY
+}
+
+export function backupMetaKey(vaultId?: string | null): string {
+  const clean = typeof vaultId === 'string' ? vaultId.trim() : ''
+  return clean ? `backup-meta:${clean}` : 'backup-meta'
+}
+
+export function notificationConfigKey(vaultId?: string | null): string {
+  const clean = typeof vaultId === 'string' ? vaultId.trim() : ''
+  return clean ? `notification-config:${clean}` : 'notification-config'
+}
+
+export function notificationShownKey(vaultId?: string | null): string {
+  const clean = typeof vaultId === 'string' ? vaultId.trim() : ''
+  return clean ? `notifications-shown:${clean}` : 'notifications-shown'
+}
+
+export function isFinanceDataKey(key: unknown): key is string {
+  return typeof key === 'string' && (key === FINANCE_DATA_KEY || key.startsWith(`${FINANCE_DATA_KEY}:`))
+}
+
+export function isSyncConfigKey(key: unknown): key is string {
+  return typeof key === 'string' && (key === SYNC_CONFIG_KEY || key.startsWith(`${SYNC_CONFIG_KEY}:`))
+}
+
+function vaultIdFromPrefixedKey(key: string, prefix: string): string | null {
+  return key.length > prefix.length + 1 ? key.slice(prefix.length + 1) : null
+}
 
 export const LOCAL_ENCRYPTED_FORMAT = 'pocketly-local-encrypted'
 export const LOCAL_ENCRYPTED_VERSION = 1
@@ -22,6 +60,16 @@ export const LOCAL_VAULT_AAD = {
   financeData: 'pocketly-local-v1:finance-data',
   syncConfig: 'pocketly-local-v1:sync-config',
 } as const
+
+export function financeDataAad(vaultId?: string | null): string {
+  const clean = typeof vaultId === 'string' ? vaultId.trim() : ''
+  return clean ? `${LOCAL_VAULT_AAD.financeData}:${clean}` : LOCAL_VAULT_AAD.financeData
+}
+
+export function syncConfigAad(vaultId?: string | null): string {
+  const clean = typeof vaultId === 'string' ? vaultId.trim() : ''
+  return clean ? `${LOCAL_VAULT_AAD.syncConfig}:${clean}` : LOCAL_VAULT_AAD.syncConfig
+}
 
 export interface EncryptedLocalRecord {
   format: typeof LOCAL_ENCRYPTED_FORMAT
@@ -208,7 +256,9 @@ export async function decryptLocalJson<T = unknown>(
 export async function encryptSyncConfig(
   config: SyncConfigData,
   localKey: CryptoKey,
+  vaultId?: string | null,
 ): Promise<EncryptedSyncConfigRecord> {
+  const aad = syncConfigAad(vaultId)
   if (isAccountSyncConfig(config)) {
     const sensitive = {
       mode: 'account' as const,
@@ -221,7 +271,7 @@ export async function encryptSyncConfig(
       version: 1,
       mode: 'account',
       vaultDek: config.vaultDek,
-      encrypted: await encryptLocalJson(sensitive, localKey, LOCAL_VAULT_AAD.syncConfig),
+      encrypted: await encryptLocalJson(sensitive, localKey, aad),
     }
   }
   const sensitive = {
@@ -232,18 +282,19 @@ export async function encryptSyncConfig(
     format: LOCAL_SYNC_CONFIG_FORMAT,
     version: 1,
     key: config.key,
-    encrypted: await encryptLocalJson(sensitive, localKey, LOCAL_VAULT_AAD.syncConfig),
+    encrypted: await encryptLocalJson(sensitive, localKey, aad),
   }
 }
 
 export async function decryptSyncConfig(
   record: EncryptedSyncConfigRecord,
   localKey: CryptoKey,
+  vaultId?: string | null,
 ): Promise<SyncConfigData> {
   if (!isEncryptedSyncConfigRecord(record) || record.version !== 1 || !isEncryptedLocalRecord(record.encrypted)) {
     throw new LocalVaultFormatError('invalid encrypted sync config record')
   }
-  const decrypted = await decryptLocalJson<unknown>(record.encrypted, localKey, LOCAL_VAULT_AAD.syncConfig)
+  const decrypted = await decryptLocalJson<unknown>(record.encrypted, localKey, syncConfigAad(vaultId))
   if (!isObj(decrypted) || !isObj(decrypted.state)) {
     throw new LocalVaultFormatError('invalid decrypted sync config payload')
   }
@@ -292,27 +343,63 @@ function isPlainSyncConfig(raw: unknown): raw is SyncConfigData {
   return typeof raw.serverKey === 'string' && isObj(raw.key)
 }
 
+async function collectVaultStorageKeys(knownVaultIds: readonly string[] = []): Promise<{
+  financeKeys: string[]
+  syncKeys: string[]
+}> {
+  const financeSet = new Set<string>([FINANCE_DATA_KEY])
+  const syncSet = new Set<string>([SYNC_CONFIG_KEY])
+  for (const vid of knownVaultIds) {
+    if (typeof vid === 'string' && vid.trim()) {
+      financeSet.add(financeDataKey(vid))
+      syncSet.add(syncConfigKey(vid))
+    }
+  }
+  if ('keys' in idb && typeof idb.keys === 'function') {
+    try {
+      const allKeys = await idb.keys()
+      for (const k of allKeys) {
+        if (isFinanceDataKey(k)) financeSet.add(k)
+        else if (isSyncConfigKey(k)) syncSet.add(k)
+      }
+    } catch {
+      // Fallback alle chiavi esplicite se l'ispezione chiavi IDB non è supportata.
+    }
+  }
+  return {
+    financeKeys: [...financeSet],
+    syncKeys: [...syncSet],
+  }
+}
+
 export async function migrateLocalStorageToEncrypted(
   key: CryptoKey,
   extraEntries: [IDBValidKey, unknown][] = [],
+  knownVaultIds: readonly string[] = [],
 ): Promise<void> {
-  const rawFinance = await idb.get<unknown>(FINANCE_DATA_KEY)
-  const rawSync = await idb.get<unknown>(SYNC_CONFIG_KEY)
+  const { financeKeys, syncKeys } = await collectVaultStorageKeys(knownVaultIds)
   const entries: [IDBValidKey, unknown][] = []
 
-  if (rawFinance !== undefined && rawFinance !== null) {
+  for (const fKey of financeKeys) {
+    const rawFinance = await idb.get<unknown>(fKey)
+    if (rawFinance === undefined || rawFinance === null) continue
+    const vaultId = vaultIdFromPrefixedKey(fKey, FINANCE_DATA_KEY)
+    const aad = financeDataAad(vaultId)
     if (isEncryptedLocalRecord(rawFinance)) {
-      await decryptLocalJson<unknown>(rawFinance, key, LOCAL_VAULT_AAD.financeData)
+      await decryptLocalJson<unknown>(rawFinance, key, aad)
     } else {
-      entries.push([FINANCE_DATA_KEY, await encryptLocalJson(clonePlain(rawFinance), key, LOCAL_VAULT_AAD.financeData)])
+      entries.push([fKey, await encryptLocalJson(clonePlain(rawFinance), key, aad)])
     }
   }
 
-  if (rawSync !== undefined && rawSync !== null) {
+  for (const sKey of syncKeys) {
+    const rawSync = await idb.get<unknown>(sKey)
+    if (rawSync === undefined || rawSync === null) continue
+    const vaultId = vaultIdFromPrefixedKey(sKey, SYNC_CONFIG_KEY)
     if (isEncryptedSyncConfigRecord(rawSync)) {
-      await decryptSyncConfig(rawSync, key)
+      await decryptSyncConfig(rawSync, key, vaultId)
     } else if (isPlainSyncConfig(rawSync)) {
-      entries.push([SYNC_CONFIG_KEY, await encryptSyncConfig(rawSync, key)])
+      entries.push([sKey, await encryptSyncConfig(rawSync, key, vaultId)])
     } else {
       throw new LocalVaultFormatError('unrecognized sync-config format during encryption migration')
     }
@@ -325,19 +412,27 @@ export async function migrateLocalStorageToEncrypted(
 export async function migrateLocalStorageToPlaintext(
   key: CryptoKey,
   extraEntries: [IDBValidKey, unknown][] = [],
+  knownVaultIds: readonly string[] = [],
 ): Promise<void> {
-  const rawFinance = await idb.get<unknown>(FINANCE_DATA_KEY)
-  const rawSync = await idb.get<unknown>(SYNC_CONFIG_KEY)
+  const { financeKeys, syncKeys } = await collectVaultStorageKeys(knownVaultIds)
   const entries: [IDBValidKey, unknown][] = []
 
-  if (rawFinance !== undefined && rawFinance !== null && isEncryptedLocalRecord(rawFinance)) {
-    const plainFinance = await decryptLocalJson<unknown>(rawFinance, key, LOCAL_VAULT_AAD.financeData)
-    entries.push([FINANCE_DATA_KEY, plainFinance])
+  for (const fKey of financeKeys) {
+    const rawFinance = await idb.get<unknown>(fKey)
+    if (rawFinance !== undefined && rawFinance !== null && isEncryptedLocalRecord(rawFinance)) {
+      const vaultId = vaultIdFromPrefixedKey(fKey, FINANCE_DATA_KEY)
+      const plainFinance = await decryptLocalJson<unknown>(rawFinance, key, financeDataAad(vaultId))
+      entries.push([fKey, plainFinance])
+    }
   }
 
-  if (rawSync !== undefined && rawSync !== null && isEncryptedSyncConfigRecord(rawSync)) {
-    const plainSync = await decryptSyncConfig(rawSync, key)
-    entries.push([SYNC_CONFIG_KEY, { ...plainSync, state: clonePlain(plainSync.state) }])
+  for (const sKey of syncKeys) {
+    const rawSync = await idb.get<unknown>(sKey)
+    if (rawSync !== undefined && rawSync !== null && isEncryptedSyncConfigRecord(rawSync)) {
+      const vaultId = vaultIdFromPrefixedKey(sKey, SYNC_CONFIG_KEY)
+      const plainSync = await decryptSyncConfig(rawSync, key, vaultId)
+      entries.push([sKey, { ...plainSync, state: clonePlain(plainSync.state) }])
+    }
   }
 
   entries.push(...extraEntries)

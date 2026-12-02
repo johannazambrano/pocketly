@@ -6,8 +6,14 @@
 
 const SHOWN_KEY = 'notifications-shown'
 
-function markReminderShownInIdb(reminderId) {
+function shownKeyForVault(vaultId) {
+  const clean = typeof vaultId === 'string' ? vaultId.trim() : ''
+  return clean ? `${SHOWN_KEY}:${clean}` : SHOWN_KEY
+}
+
+function markReminderShownInIdb(reminderId, vaultId) {
   if (!reminderId || typeof indexedDB === 'undefined') return Promise.resolve()
+  const targetKey = shownKeyForVault(vaultId)
   return new Promise((resolve) => {
     try {
       const openDb = () => {
@@ -22,11 +28,11 @@ function markReminderShownInIdb(reminderId) {
           }
           const tx = db.transaction('keyval', 'readwrite')
           const store = tx.objectStore('keyval')
-          const getReq = store.get(SHOWN_KEY)
+          const getReq = store.get(targetKey)
           getReq.onsuccess = () => {
             const map = getReq.result && typeof getReq.result === 'object' ? { ...getReq.result } : {}
             map[reminderId] = Date.now()
-            store.put(map, SHOWN_KEY)
+            store.put(map, targetKey)
           }
           tx.oncomplete = () => {
             db.close()
@@ -81,18 +87,23 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const vaultId = typeof payload.vaultId === 'string' && payload.vaultId.trim() ? payload.vaultId.trim() : null
+  const baseTag = payload.tag || payload.id || 'pocketly-reminder'
+  const scopedTag = vaultId && !String(baseTag).startsWith(`${vaultId}:`) ? `${vaultId}:${baseTag}` : baseTag
+  const safeUrl = safeAppPath(payload.url || (vaultId ? `/ricorrenti?vault=${encodeURIComponent(vaultId)}` : '/ricorrenti'))
+
   const options = {
     body: payload.body,
     icon: '/pwa-192x192.png',
     // Icona piccola della barra di stato (Android): sagoma bianca su fondo trasparente, il sistema usa solo la forma.
     badge: '/badge-96x96.png',
-    tag: payload.tag || payload.id || 'pocketly-reminder',
-    data: { url: payload.url || '/ricorrenti' },
+    tag: scopedTag,
+    data: { url: safeUrl, ...(vaultId ? { vaultId } : {}) },
   }
 
   event.waitUntil(
     Promise.all([
-      markReminderShownInIdb(payload.id),
+      markReminderShownInIdb(payload.id, vaultId),
       self.registration.showNotification(payload.title, options),
     ]),
   )
@@ -110,7 +121,9 @@ function safeAppPath(value) {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
-  const targetPath = safeAppPath(event.notification.data && event.notification.data.url)
+  const rawData = event.notification.data && typeof event.notification.data === 'object' ? event.notification.data : {}
+  const targetPath = safeAppPath(rawData.url)
+  const vaultId = typeof rawData.vaultId === 'string' && rawData.vaultId.trim() ? rawData.vaultId.trim() : null
   const fullUrl = new URL(targetPath, self.location.origin).href
 
   event.waitUntil(
@@ -120,6 +133,7 @@ self.addEventListener('notificationclick', (event) => {
         targetClient.postMessage({
           type: 'POCKETLY_NAVIGATE',
           url: targetPath,
+          ...(vaultId ? { vaultId } : {}),
         })
         return targetClient.focus()
       }

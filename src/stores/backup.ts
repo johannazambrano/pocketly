@@ -2,11 +2,10 @@ import { get, set } from 'idb-keyval'
 import { defineStore } from 'pinia'
 import { computed, ref, watch, type WatchStopHandle } from 'vue'
 import { addDays, hasUserData, isReminderDue, SNOOZE_DAYS, daysSince, type BackupMeta } from '@/domain/backupReminder'
+import { backupMetaKey } from '@/services/localVault'
 import { useFinanceStore } from '@/stores/finance'
 import { clonePlain } from '@/utils/clone'
 import { fingerprint, stableStringify } from '@/utils/hash'
-
-const META_KEY = 'backup-meta'
 
 /**
  * Tiene traccia di quando è stato fatto l'ultimo backup per ricordare di farne uno nuovo.
@@ -17,12 +16,13 @@ export const useBackupStore = defineStore('backup', () => {
   const meta = ref<BackupMeta | null>(null)
   const currentHash = ref<string | null>(null)
   const now = ref(new Date())
+  let activeVaultId: string | null = null
 
   const computeHash = () => fingerprint(stableStringify(finance.data))
 
   async function persist() {
     try {
-      await set(META_KEY, clonePlain(meta.value))
+      await set(backupMetaKey(activeVaultId), clonePlain(meta.value))
     } catch (e) {
       // Il promemoria è un di più: se non si riesce a salvare, l'app funziona lo stesso.
       console.error('Salvataggio dello stato dei backup non riuscito', e)
@@ -39,10 +39,17 @@ export const useBackupStore = defineStore('backup', () => {
     }
   }
 
-  async function load() {
+  async function load(vaultId: string | null) {
     let stored: BackupMeta | undefined
     try {
-      stored = await get<BackupMeta>(META_KEY)
+      stored = await get<BackupMeta>(backupMetaKey(vaultId))
+      if (!stored && vaultId) {
+        stored = await get<BackupMeta>(backupMetaKey(null))
+        if (stored) {
+          meta.value = stored
+          await persist()
+        }
+      }
     } catch {
       // archivio non leggibile: si riparte da zero
     }
@@ -64,9 +71,21 @@ export const useBackupStore = defineStore('backup', () => {
     }
   }
 
-  function init(): Promise<void> {
-    initPromise ??= load()
+  function init(vaultId: string | null = null): Promise<void> {
+    const cleanId = vaultId?.trim() || null
+    if (initPromise && activeVaultId !== cleanId) {
+      initPromise = null
+    }
+    activeVaultId = cleanId
+    initPromise ??= load(cleanId)
     return initPromise
+  }
+
+  async function adoptVault(vaultId: string): Promise<void> {
+    const cleanId = vaultId.trim() || null
+    if (!cleanId || activeVaultId === cleanId) return
+    activeVaultId = cleanId
+    if (meta.value) await persist()
   }
 
   function cleanup(): void {
@@ -78,6 +97,7 @@ export const useBackupStore = defineStore('backup', () => {
       document.removeEventListener('visibilitychange', onVisibilityChange)
     }
     initPromise = null
+    activeVaultId = null
     currentHash.value = null
     meta.value = null
   }
@@ -111,5 +131,5 @@ export const useBackupStore = defineStore('backup', () => {
   /** Giorni di "ritardo" mostrati nel promemoria: dall'ultimo backup oppure, se non c'è mai stato, dall'inizio. */
   const daysOverdue = computed(() => (meta.value ? daysSince(meta.value.lastBackupAt ?? meta.value.startedAt, now.value) : 0))
 
-  return { init, cleanup, markBackedUp, snooze, lastBackupAt, daysSinceBackup, unsaved, reminderDue, daysOverdue }
+  return { init, adoptVault, cleanup, markBackedUp, snooze, lastBackupAt, daysSinceBackup, unsaved, reminderDue, daysOverdue }
 })

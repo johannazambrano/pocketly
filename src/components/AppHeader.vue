@@ -7,21 +7,37 @@
  *   il pulsante flottante in basso (vedi `BottomNav`), salvo su schermi larghi dove sta qui;
  * - PC: barra chiara con il marchio, l'anno e il pulsante "+ Nuova spesa" con il nome dell'azione.
  */
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useFormat } from '@/i18n'
 import { TABS } from '@/router'
 import { useAppearanceStore } from '@/stores/appearance'
+import { useAuthStore } from '@/stores/auth'
 import { useFinanceStore } from '@/stores/finance'
 import { useSyncStore } from '@/stores/sync'
 import { useUiStore } from '@/stores/ui'
 
-const { t, month } = useFormat()
+const { t, month, locale } = useFormat()
 const route = useRoute()
 const appearance = useAppearanceStore()
+const auth = useAuthStore()
 const finance = useFinanceStore()
 const sync = useSyncStore()
 const ui = useUiStore()
+const switchingVault = ref(false)
+const showVaultSwitcher = computed(() => auth.accountVaults.length >= 2)
+const activeVaultValue = computed(() => auth.activeVaultId ?? auth.accountVaults[0]?.id ?? '')
+
+async function onSwitchVault(event: Event) {
+  const targetId = (event.target as HTMLSelectElement).value
+  if (!targetId || switchingVault.value) return
+  switchingVault.value = true
+  try {
+    await auth.switchVault(targetId, locale.value)
+  } finally {
+    switchingVault.value = false
+  }
+}
 
 /**
  * Il nome della pagina per la barra di Android: quello della voce di menu, anche per le pagine di approfondimento.
@@ -73,6 +89,19 @@ const yearSelect = computed(() => {
       <!-- Sulle pagine con il selettore del periodo l'anno sta lì dentro; nelle Impostazioni non filtra la vista. -->
       <select v-if="!route.meta.periodInPage && !route.meta.hideYear" v-model.number="finance.selectedYear" :aria-label="t('app.year')" :class="yearSelect">
         <option v-for="y in finance.years" :key="y" :value="y">{{ y }}</option>
+      </select>
+
+      <!-- Selettore archivio multi-vault visibile solo quando l'utente partecipa ad almeno 2 archivi. -->
+      <select
+        v-if="showVaultSwitcher"
+        :value="activeVaultValue"
+        :aria-label="t('vaults.switcherLabel')"
+        :title="t('vaults.switcherLabel')"
+        :disabled="switchingVault"
+        :class="[yearSelect, 'max-w-36 truncate']"
+        @change="onSwitchVault"
+      >
+        <option v-for="v in auth.accountVaults" :key="v.id" :value="v.id">{{ v.name }}</option>
       </select>
 
       <span v-if="appearance.platform !== 'android'" class="flex-1"></span>

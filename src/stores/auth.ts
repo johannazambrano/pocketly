@@ -65,11 +65,13 @@ import {
   type HttpCall,
 } from '@/services/http'
 import {
+  ACTIVE_VAULT_ID_KEY,
   clearLocalVaultKey,
   migrateLocalStorageToEncrypted,
   migrateLocalStorageToPlaintext,
   setLocalVaultKey,
 } from '@/services/localVault'
+import { migrateDefaultDataToVault } from '@/services/storage'
 import { useBackupStore } from '@/stores/backup'
 import { useFinanceStore } from '@/stores/finance'
 import { useNotificationsStore } from '@/stores/notifications'
@@ -80,6 +82,7 @@ import { clonePlain } from '@/utils/clone'
 
 export const AUTH_LOCAL_CONFIG_KEY = 'auth-local-config'
 export const AUTH_DEVICE_ID_KEY = 'auth-device-id'
+export const AUTH_VAULTS_META_KEY = 'auth-vaults-meta'
 
 /** Timeout di auto-lock in minuti (`0` = immediato in background, `null` = solo manuale). */
 export type AutoLockMinutes = 0 | 1 | 5 | 15 | null
@@ -228,6 +231,24 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  async function persistVaultMeta(vaults: VaultMembership[], selectedId: string | null): Promise<void> {
+    try {
+      const meta = vaults.map((v) => ({
+        id: v.id,
+        kind: v.kind,
+        name: v.name,
+        keyVersion: v.keyVersion,
+        role: v.role,
+      }))
+      await set(AUTH_VAULTS_META_KEY, meta)
+      if (selectedId) {
+        await set(ACTIVE_VAULT_ID_KEY, selectedId)
+      }
+    } catch {
+      // Metadati opzionali per boot offline multi-vault.
+    }
+  }
+
   function clearAccountState(): void {
     clearAccountSecrets()
     accountUser.value = null
@@ -235,6 +256,8 @@ export const useAuthStore = defineStore('auth', () => {
     activeVaultId.value = null
     accountSessionId.value = null
     accountSessionExpired.value = false
+    void del(ACTIVE_VAULT_ID_KEY).catch(() => {})
+    void del(AUTH_VAULTS_META_KEY).catch(() => {})
   }
 
   function applySessionPayload(payload: AuthSessionPayload): void {
@@ -249,6 +272,7 @@ export const useAuthStore = defineStore('auth', () => {
       const personal = payload.vaults.find((v) => v.kind === 'personal')
       activeVaultId.value = personal?.id ?? payload.vaults[0]?.id ?? null
     }
+    void persistVaultMeta(payload.vaults, activeVaultId.value)
   }
 
   function getValidRamToken(): string | null {
@@ -354,9 +378,48 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   async function startUnlockedSession(locale: string = i18n.global.locale.value): Promise<void> {
-    await finance.init(locale)
+    const bootVaultId = activeVaultId.value ?? null
+    await finance.init(locale, bootVaultId)
     if (finance.loadError) return
-    await Promise.all([backup.init(), sync.init(), notifications.init()])
+    await Promise.all([backup.init(bootVaultId), sync.init(bootVaultId), notifications.init(bootVaultId)])
+  }
+
+  async function switchVault(
+    targetVaultId: string,
+    locale: string = i18n.global.locale.value,
+  ): Promise<void> {
+    const target = accountVaults.value.find((v) => v.id === targetVaultId)
+    if (!target) return
+    if (activeVaultId.value === targetVaultId && finance.ready && finance.activeVaultId === targetVaultId) {
+      return
+    }
+    sync.pauseForLock()
+    notifications.cleanup()
+    backup.cleanup()
+    await finance.dispose()
+
+    activeVaultId.value = targetVaultId
+    await persistVaultMeta(accountVaults.value, targetVaultId)
+    if (target.kind === 'personal') {
+      await migrateDefaultDataToVault(targetVaultId).catch(() => false)
+    }
+
+    await finance.init(locale, targetVaultId)
+    if (finance.loadError) return
+    await Promise.all([backup.init(targetVaultId), sync.init(targetVaultId), notifications.init(targetVaultId)])
+
+    const dek = vaultDeks.get(targetVaultId)
+    if (!sync.enabled && sync.available && dek) {
+      await sync.connectAccountVault(targetVaultId, dek, target.keyVersion)
+    }
+  }
+
+  async function adoptVaultContext(vaultId: string): Promise<void> {
+    const cleanId = vaultId.trim()
+    if (!cleanId) return
+    activeVaultId.value = cleanId
+    await persistVaultMeta(accountVaults.value, cleanId)
+    await Promise.all([finance.adoptVault(cleanId), backup.adoptVault(cleanId)])
   }
 
   async function loadConfig(): Promise<void> {
@@ -383,6 +446,28 @@ export const useAuthStore = defineStore('auth', () => {
       locked.value = false
       pinDestroyed.value = false
     }
+
+    try {
+      const savedVaultId = await get<unknown>(ACTIVE_VAULT_ID_KEY)
+      const savedMeta = await get<unknown>(AUTH_VAULTS_META_KEY)
+      if (Array.isArray(savedMeta) && savedMeta.length > 0 && accountVaults.value.length === 0) {
+        accountVaults.value = savedMeta
+          .filter(
+            (v): v is Omit<VaultMembership, 'wrappedDek'> =>
+              typeof v === 'object' &&
+              v !== null &&
+              typeof (v as VaultMembership).id === 'string' &&
+              typeof (v as VaultMembership).name === 'string',
+          )
+          .map((v) => ({ ...v, wrappedDek: '' }))
+      }
+      if (typeof savedVaultId === 'string' && savedVaultId.trim()) {
+        activeVaultId.value = savedVaultId.trim()
+      }
+    } catch {
+      // Metadati multi-vault assenti o non validi.
+    }
+
     ready.value = true
   }
 
@@ -603,20 +688,38 @@ export const useAuthStore = defineStore('auth', () => {
     pendingNavigateUrl.value = url
   }
 
+  function parsePushTarget(rawUrl: string): { path: string; vaultId: string | null } {
+    try {
+      const parsed = new URL(rawUrl, 'https://pocketly.local')
+      const vid = parsed.searchParams.get('vault')?.trim() || null
+      return { path: parsed.pathname + parsed.search + parsed.hash, vaultId: vid }
+    } catch {
+      return { path: rawUrl, vaultId: null }
+    }
+  }
+
+  async function navigateWithVault(rawUrl: string, navigate: (path: string) => void | Promise<unknown>): Promise<void> {
+    const { path, vaultId } = parsePushTarget(rawUrl)
+    if (vaultId && accountVaults.value.some((v) => v.id === vaultId) && activeVaultId.value !== vaultId) {
+      await switchVault(vaultId)
+    }
+    await navigate(path)
+  }
+
   function handlePushNavigate(url: string, navigate: (path: string) => void | Promise<unknown>): void {
     if (!isSafeAppPath(url)) return
     if (!ready.value || locked.value) {
       pendingNavigateUrl.value = url
       return
     }
-    void navigate(url)
+    void navigateWithVault(url, navigate)
   }
 
   function flushPendingNavigation(navigate: (path: string) => void | Promise<unknown>): boolean {
     if (!ready.value || locked.value || !pendingNavigateUrl.value) return false
     const target = pendingNavigateUrl.value
     pendingNavigateUrl.value = null
-    void navigate(target)
+    void navigateWithVault(target, navigate)
     return true
   }
 
@@ -652,7 +755,13 @@ export const useAuthStore = defineStore('auth', () => {
       biometricWrapper: null,
     }
 
-    await migrateLocalStorageToEncrypted(sessionKey, [[AUTH_LOCAL_CONFIG_KEY, clonePlain(nextConfig)]])
+    const knownIds = accountVaults.value.map((v) => v.id)
+    if (activeVaultId.value && !knownIds.includes(activeVaultId.value)) knownIds.push(activeVaultId.value)
+    await migrateLocalStorageToEncrypted(
+      sessionKey,
+      [[AUTH_LOCAL_CONFIG_KEY, clonePlain(nextConfig)]],
+      knownIds,
+    )
     setLocalVaultKey(sessionKey)
     config.value = clonePlain(nextConfig)
     locked.value = false
@@ -666,7 +775,9 @@ export const useAuthStore = defineStore('auth', () => {
     if (!cfg?.enabled) return
     const key = await unwrapKeyWithPassphrase(cfg.passphraseWrapper, passphrase, { extractable: false })
     await finance.flush()
-    await migrateLocalStorageToPlaintext(key)
+    const knownIds = accountVaults.value.map((v) => v.id)
+    if (activeVaultId.value && !knownIds.includes(activeVaultId.value)) knownIds.push(activeVaultId.value)
+    await migrateLocalStorageToPlaintext(key, [], knownIds)
     await del(AUTH_LOCAL_CONFIG_KEY)
     stopAutoLockMonitoring()
     clearLocalVaultKey()
@@ -1032,6 +1143,7 @@ export const useAuthStore = defineStore('auth', () => {
     vaultDeks.set(created.id, await unwrapVaultDek(created.wrappedDek, masterEncKey, { extractable: false }))
     vaultKeyVersions.set(created.id, created.keyVersion)
     accountVaults.value = [...accountVaults.value, created]
+    await persistVaultMeta(accountVaults.value, activeVaultId.value)
     return created
   }
 
@@ -1042,6 +1154,7 @@ export const useAuthStore = defineStore('auth', () => {
       const personal = vaults.find((v) => v.kind === 'personal')
       activeVaultId.value = personal?.id ?? vaults[0]?.id ?? null
     }
+    await persistVaultMeta(vaults, activeVaultId.value)
     if (masterEncKey && accountUser.value) {
       await unlockVaultDeksFromList(vaults, accountUser.value, masterEncKey, { ignoreFailures: true })
     }
@@ -1125,6 +1238,7 @@ export const useAuthStore = defineStore('auth', () => {
     vaultDeks.set(accepted.id, await unwrapVaultDek(accepted.wrappedDek, masterEncKey, { extractable: false }))
     vaultKeyVersions.set(accepted.id, accepted.keyVersion)
     accountVaults.value = [...accountVaults.value.filter((v) => v.id !== accepted.id), accepted]
+    await persistVaultMeta(accountVaults.value, activeVaultId.value)
     return accepted
   }
 
@@ -1163,11 +1277,17 @@ export const useAuthStore = defineStore('auth', () => {
         memberDeks,
       }),
     )
-    vaultDeks.set(vaultId, await unwrapVaultDek(result.wrappedDek, masterEncKey, { extractable: false }))
+    const newRamDek = await unwrapVaultDek(result.wrappedDek, masterEncKey, { extractable: false })
+    vaultDeks.set(vaultId, newRamDek)
     vaultKeyVersions.set(vaultId, result.keyVersion)
     accountVaults.value = accountVaults.value.map((v) =>
       v.id === vaultId ? { ...v, keyVersion: result.keyVersion, wrappedDek: result.wrappedDek } : v,
     )
+    await persistVaultMeta(accountVaults.value, activeVaultId.value)
+    if (sync.activeVaultId === vaultId) {
+      await sync.updateAccountVaultKey(vaultId, newRamDek, result.keyVersion)
+      await sync.syncNow()
+    }
     return result
   }
 
@@ -1223,6 +1343,8 @@ export const useAuthStore = defineStore('auth', () => {
     recoverAccount,
     getVaultDek,
     setActiveVault,
+    switchVault,
+    adoptVaultContext,
     listSessions,
     revokeSession,
     listInvites,

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import pushWorkerSrc from '../../public/push-worker.js?raw'
 import { createPinia, setActivePinia } from 'pinia'
 import { useNotificationsStore } from './notifications'
 import { useFinanceStore } from './finance'
@@ -748,5 +749,146 @@ describe('useNotificationsStore', () => {
 
     await store.leaveServer()
     expect(vaultDeleteSubMock).toHaveBeenCalledWith('dev-acc-1')
+  })
+
+  it('isola notifiche e push-worker.js (notifications-shown:<vaultId>, tag e safeAppPath) per archivio', async () => {
+    const sync = useSyncStore()
+    const finance = useFinanceStore()
+    const vaultDek = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    inMemoryIdb.set('sync-config:v-casa', {
+      mode: 'account',
+      vaultId: 'v-casa',
+      keyVersion: 1,
+      vaultDek,
+      state: { version: 1, base: {} as any, lastSyncedAt: '2026-12-02T10:00:00Z' },
+    })
+    await finance.init('it', 'v-casa')
+    await sync.init('v-casa')
+
+    const store = useNotificationsStore()
+    mockNotification.permission = 'granted'
+    await store.init('v-casa')
+    await store.setDiscreet(false)
+    expect(inMemoryIdb.get('notification-config:v-casa')).toBeDefined()
+    expect(inMemoryIdb.get('notification-config')).toBeUndefined()
+
+    const vaultSendTestMock = vi.fn(async () => ({ status: 201 }))
+    const encryptedPayloads: string[] = []
+    vi.spyOn(apiModule, 'createVaultPushApi').mockReturnValue({
+      getConfig: vi.fn(async () => ({
+        vapidPublicKey: bytesToBase64Url(new Uint8Array(65).fill(1)),
+        devices: [{ deviceId: store.deviceId, p256dh: 'k', auth: 'a' }],
+      })),
+      putSubscription: vi.fn(async () => {}),
+      deleteSubscription: vi.fn(async () => {}),
+      putSchedule: vi.fn(async () => ({ scheduled: 0 })),
+      sendTest: vaultSendTestMock,
+    })
+    vi.spyOn(webpushCryptoModule, 'encryptWebPushPayload').mockImplementation(async (plain) => {
+      encryptedPayloads.push(plain)
+      return 'enc'
+    })
+
+    expect(await store.sendTestNotification()).toBe(true)
+    const sentPayload = JSON.parse(encryptedPayloads[0]!)
+    expect(sentPayload.vaultId).toBe('v-casa')
+    expect(sentPayload.tag).toBe('v-casa:pocketly-test')
+    expect(sentPayload.url).toBe('/ricorrenti?vault=v-casa')
+
+    // Verifica isolamento diretto in public/push-worker.js
+    const workerSrc = pushWorkerSrc
+    const listeners = new Map<string, (ev: any) => void>()
+    const shownNotifications: Array<{ title: string; options: any }> = []
+    const clientMessages: unknown[] = []
+    const workerKv = new Map<string, any>()
+
+    const fakeIndexedDb = {
+      databases: async () => [{ name: 'keyval-store' }],
+      open: () => {
+        const req: any = { result: null }
+        queueMicrotask(() => {
+          req.result = {
+            objectStoreNames: { contains: () => true },
+            close: () => {},
+            transaction: () => {
+              const tx: any = { oncomplete: null, onerror: null }
+              tx.objectStore = () => ({
+                get: (k: string) => {
+                  const gr: any = { result: workerKv.get(k), onsuccess: null }
+                  queueMicrotask(() => {
+                    gr.onsuccess?.()
+                    queueMicrotask(() => tx.oncomplete?.())
+                  })
+                  return gr
+                },
+                put: (val: any, k: string) => {
+                  workerKv.set(k, val)
+                },
+              })
+              return tx
+            },
+          }
+          req.onsuccess?.()
+        })
+        return req
+      },
+    }
+
+    const fakeSelf: any = {
+      location: { origin: 'https://pocketly.example' },
+      addEventListener: (type: string, cb: (ev: any) => void) => listeners.set(type, cb),
+      registration: {
+        showNotification: vi.fn(async (title: string, options: any) => {
+          shownNotifications.push({ title, options })
+        }),
+      },
+      clients: {
+        matchAll: vi.fn(async () => [
+          {
+            focused: true,
+            focus: vi.fn(async () => {}),
+            postMessage: (msg: unknown) => clientMessages.push(msg),
+          },
+        ]),
+        openWindow: vi.fn(async () => {}),
+      },
+    }
+
+    new Function('self', 'indexedDB', workerSrc)(fakeSelf, fakeIndexedDb)
+
+    const waits: Promise<unknown>[] = []
+    listeners.get('push')?.({
+      data: {
+        json: () => ({
+          id: 'rem-casa-1',
+          vaultId: 'v-casa',
+          title: 'Affitto',
+          body: 'Scade domani',
+          url: '/ricorrenti?vault=v-casa',
+        }),
+      },
+      waitUntil: (p: Promise<unknown>) => waits.push(p),
+    })
+    await Promise.all(waits)
+
+    expect(workerKv.get('notifications-shown:v-casa')).toHaveProperty('rem-casa-1')
+    expect(workerKv.get('notifications-shown')).toBeUndefined()
+    expect(shownNotifications[0]!.options.tag).toBe('v-casa:pocketly-reminder')
+
+    // Verifica blocco URL malevoli con safeAppPath e propagazione vaultId al click
+    const clickWaits: Promise<unknown>[] = []
+    listeners.get('notificationclick')?.({
+      notification: {
+        close: () => {},
+        data: { url: '//evil.example/phish', vaultId: 'v-casa' },
+      },
+      waitUntil: (p: Promise<unknown>) => clickWaits.push(p),
+    })
+    await Promise.all(clickWaits)
+    expect(clientMessages[0]).toEqual({
+      type: 'POCKETLY_NAVIGATE',
+      url: '/ricorrenti',
+      vaultId: 'v-casa',
+    })
   })
 })

@@ -25,7 +25,7 @@ import { movementFor, savingsSummary, sortSavingsGoals, withSavedAmounts } from 
 import { createDefaultData, createEmptyData } from '@/domain/defaults'
 import { countTagUsage, sortTagsByName, type TagKind } from '@/domain/tags'
 import { LOCALES, i18n } from '@/i18n'
-import { deviceDataStore, type DataStore } from '@/services/storage'
+import { deviceDataStore, migrateDefaultDataToVault, setActiveStorageVault, type DataStore } from '@/services/storage'
 import { harmonizedColors, pickUniqueColor, randomUniqueColor } from '@/utils/colors'
 import { addDays, lastDayOfMonth, parseIsoDate, todayIso, yearOf } from '@/utils/dates'
 import { newId } from '@/utils/id'
@@ -68,6 +68,7 @@ export const useFinanceStore = defineStore('finance', () => {
   const selectedMonth = ref<number | 'all'>(new Date().getMonth())
   /** Oggi, per separare ciò che è già successo da ciò che è previsto. Si aggiorna quando l'app torna in primo piano. */
   const today = ref(todayIso())
+  const activeVaultId = ref<string | null>(null)
   const dataStore: DataStore = deviceDataStore
 
   // --- persistenza -------------------------------------------------------
@@ -79,7 +80,7 @@ export const useFinanceStore = defineStore('finance', () => {
     saveTimer = undefined
     if (loadError.value) return
     try {
-      await dataStore.save(data.value)
+      await dataStore.save(data.value, activeVaultId.value)
       saveError.value = false
     } catch (e) {
       console.error('Salvataggio non riuscito', e)
@@ -102,15 +103,21 @@ export const useFinanceStore = defineStore('finance', () => {
     if (document.visibilityState === 'hidden' && saveTimer) void flush()
   }
 
-  function init(locale: string): Promise<void> {
-    initPromise ??= load(locale)
+  function init(locale: string, vaultId: string | null = null): Promise<void> {
+    const cleanVaultId = vaultId?.trim() || null
+    if (initPromise && activeVaultId.value !== cleanVaultId) {
+      initPromise = null
+    }
+    activeVaultId.value = cleanVaultId
+    setActiveStorageVault(cleanVaultId)
+    initPromise ??= load(locale, cleanVaultId)
     return initPromise
   }
 
-  async function load(locale: string) {
+  async function load(locale: string, vaultId: string | null) {
     let loaded: FinanceData | null = null
     try {
-      loaded = await dataStore.load()
+      loaded = await dataStore.load(vaultId)
     } catch (e) {
       console.error('Caricamento non riuscito', e)
       // Niente dati di partenza e niente salvataggio: quelli salvati restano intatti.
@@ -123,6 +130,17 @@ export const useFinanceStore = defineStore('finance', () => {
     stopSaveWatch = watch(data, scheduleSave, { deep: true })
     document.addEventListener('visibilitychange', onVisibilityChange)
     ready.value = true
+  }
+
+  /** Sposta la persistenza corrente su `finance-data:<vaultId>` migrando i dati di default se presenti. */
+  async function adoptVault(vaultId: string): Promise<void> {
+    const cleanVaultId = vaultId.trim() || null
+    if (!cleanVaultId || activeVaultId.value === cleanVaultId) return
+    if (saveTimer) await flush()
+    await migrateDefaultDataToVault(cleanVaultId)
+    activeVaultId.value = cleanVaultId
+    setActiveStorageVault(cleanVaultId)
+    await flush()
   }
 
   /**
@@ -141,6 +159,8 @@ export const useFinanceStore = defineStore('finance', () => {
   /** Azzeramento completo dello store al blocco dell'app: salva prima le pendenze, poi svuota `data` in RAM. */
   async function resetForLock() {
     await dispose()
+    activeVaultId.value = null
+    setActiveStorageVault(null)
     data.value = createEmptyData()
     loadError.value = false
     saveError.value = false
@@ -573,6 +593,7 @@ export const useFinanceStore = defineStore('finance', () => {
   return {
     data,
     ready,
+    activeVaultId,
     saveError,
     loadError,
     selectedYear,
@@ -582,6 +603,7 @@ export const useFinanceStore = defineStore('finance', () => {
     oneTimeFiltered,
     incomesFiltered,
     init,
+    adoptVault,
     dispose,
     resetForLock,
     flush,

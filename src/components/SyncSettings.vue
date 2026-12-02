@@ -6,6 +6,7 @@ import AccountAuthPanel, { type PendingAccountRecovery } from '@/components/sett
 import AccountRecoveryKeyModal from '@/components/settings/AccountRecoveryKeyModal.vue'
 import { useFormat } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
+import { useBackupStore } from '@/stores/backup'
 import { useFinanceStore } from '@/stores/finance'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useSyncStore } from '@/stores/sync'
@@ -13,6 +14,7 @@ import { useUiStore } from '@/stores/ui'
 import type { FinanceData } from '@/types/models'
 
 const auth = useAuthStore()
+const backup = useBackupStore()
 const sync = useSyncStore()
 const finance = useFinanceStore()
 const notifications = useNotificationsStore()
@@ -66,6 +68,7 @@ async function finishRecoveryModal() {
       }
       await sync.disconnect()
     }
+    await auth.adoptVaultContext(pending.vaultId)
     const outcome = await sync.connectAccountVault(pending.vaultId, pending.vaultDek, pending.keyVersion)
     if (outcome === 'done') {
       ui.toast(t('account.register.successToast'))
@@ -105,6 +108,15 @@ async function disconnect() {
   if (auth.isAuthenticated) {
     await auth.logoutAccount()
   }
+  if (finance.activeVaultId !== null) {
+    notifications.cleanup()
+    backup.cleanup()
+    await finance.dispose()
+    await finance.init(locale.value, null)
+    if (!finance.loadError) {
+      await Promise.all([backup.init(null), sync.init(null), notifications.init(null)])
+    }
+  }
 }
 
 const entries = (d: FinanceData) =>
@@ -141,6 +153,9 @@ const entries = (d: FinanceData) =>
           </p>
           <p v-if="auth.accountUser" class="text-ink-3">
             {{ t('account.manage.signedInAs', { username: `@${auth.accountUser.username}` }) }}
+          </p>
+          <p v-if="sync.isAccountMode && auth.activeVault" class="text-ink-3">
+            {{ t('account.manage.activeVault', { name: auth.activeVault.name }) }}
           </p>
           <p v-if="sync.problem && sync.problem !== 'offline'" class="text-negative-strong">
             {{ t(`sync.problem.${sync.problem}`) }}

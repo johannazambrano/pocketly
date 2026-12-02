@@ -30,6 +30,7 @@ source-files:
   - src/components/settings/SettingsIndex.vue
   - src/components/settings/SettingsDataSection.vue
   - src/components/settings/SettingsSecuritySection.vue
+  - src/components/settings/VaultSharingSection.vue
   - src/components/settings/SettingsAppearanceSection.vue
   - src/components/settings/SettingsAboutSection.vue
   - src/views/BreakdownDetailView.vue
@@ -39,7 +40,7 @@ source-files:
   - src/services/authCrypto.ts
   - src/services/localVault.ts
   - vite.config.ts
-verified: 2026-12-01
+verified: 2026-12-02
 ---
 
 # Architettura Frontend
