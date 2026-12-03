@@ -14,6 +14,7 @@ import type { PullResult, PushResult, SyncApi } from './api'
 import {
   prepareConnection,
   prepareVaultConnection,
+  SyncAbortedError,
   SyncConflictError,
   syncOnce,
   useDeviceData,
@@ -351,5 +352,47 @@ describe('aggiornamento dell\'app', () => {
       })
       expect(currentA.oneTimeExpenses.map((e) => e.id).sort()).toEqual(['v-a1', 'v-a2', 'v-b1'])
     }
+  })
+
+  it('interrompe syncOnce con SyncAbortedError prima di push o setLocal se shouldAbort diventa true durante pull', async () => {
+    const server = new FakeServer()
+    const vaultId = 'vault-a'
+    const vaultDek = await generateVaultDek(false)
+    const cipher = { kind: 'vault' as const, vaultId, vaultDek, keyVersion: 1, compress: true }
+    const dataA = emptyData()
+    const conn = await prepareVaultConnection(server.api(), cipher, dataA)
+    const state = await useVaultDeviceData(server.api(), cipher, conn.version, dataA)
+
+    let aborted = false
+    let getLocalCalled = false
+    const api = server.api()
+    const wrappedApi: SyncApi = {
+      async pull(sinceVersion) {
+        const res = await api.pull(sinceVersion)
+        aborted = true
+        return res
+      },
+      push: api.push,
+    }
+
+    const otherVaultData = emptyData()
+    otherVaultData.oneTimeExpenses.push(coffee('intrusa-altro-vault'))
+
+    await expect(
+      syncOnce({
+        api: wrappedApi,
+        cipher,
+        state,
+        getLocal: () => {
+          getLocalCalled = true
+          return otherVaultData
+        },
+        setLocal: () => {},
+        shouldAbort: () => aborted,
+      }),
+    ).rejects.toBeInstanceOf(SyncAbortedError)
+
+    expect(getLocalCalled).toBe(false)
+    expect(server.version).toBe(state.version)
   })
 })

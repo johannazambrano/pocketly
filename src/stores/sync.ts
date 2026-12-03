@@ -18,6 +18,7 @@ import { createSyncApi, createVaultSyncApi, getSyncServerInfo } from '@/services
 import {
   prepareConnection,
   prepareVaultConnection,
+  SyncAbortedError,
   SyncBusyError,
   SyncConflictError,
   syncOnce,
@@ -125,6 +126,14 @@ export const useSyncStore = defineStore('sync', () => {
 
   let running: Promise<void> | null = null
   let again = false
+  let scopeEpoch = 0
+
+  /** Attende la chiusura dell'eventuale ciclo di sync già in volo (dopo `pauseForLock`). */
+  async function waitForIdle(): Promise<void> {
+    if (running) {
+      await running.catch(() => {})
+    }
+  }
 
   /** Avvia una sincronizzazione; se ce n'è già una in corso, ne fa un'altra subito dopo. */
   function syncNow(): Promise<void> {
@@ -149,6 +158,7 @@ export const useSyncStore = defineStore('sync', () => {
       status.value = 'offline'
       return
     }
+    const runEpoch = scopeEpoch
     status.value = 'syncing'
     const isAccount = isAccountSyncConfig(cfg)
     try {
@@ -160,8 +170,12 @@ export const useSyncStore = defineStore('sync', () => {
         if (latestVault && latestDek && latestVault.keyVersion > activeCfg.keyVersion) {
           activeCfg = { ...activeCfg, keyVersion: latestVault.keyVersion, vaultDek: latestDek }
           cfg = activeCfg
-          await saveConfig(activeCfg)
+          await saveConfig(activeCfg, activeCfg.vaultId)
         }
+
+        const startFinanceVaultId = finance.activeVaultId
+        const staleCheck = () =>
+          runEpoch !== scopeEpoch || config.value !== activeCfg || finance.activeVaultId !== startFinanceVaultId
 
         const executeAccountSync = (targetCfg: typeof activeCfg) =>
           syncOnce({
@@ -176,8 +190,9 @@ export const useSyncStore = defineStore('sync', () => {
             state: targetCfg.state,
             getLocal: () => finance.data,
             setLocal: (data) => {
-              if (config.value === targetCfg) void finance.applySynced(data)
+              if (!staleCheck()) void finance.applySynced(data)
             },
+            shouldAbort: staleCheck,
           })
 
         let state: SyncState
@@ -186,12 +201,13 @@ export const useSyncStore = defineStore('sync', () => {
         } catch (err) {
           if (err instanceof HttpApiError && err.status === 409 && err.code === 'key_version_mismatch') {
             await auth.refreshVaults()
+            if (staleCheck()) return
             const rotatedVault = auth.accountVaults.find((v) => v.id === activeCfg.vaultId)
             const rotatedDek = auth.getVaultDek(activeCfg.vaultId)
             if (rotatedVault && rotatedDek && rotatedVault.keyVersion > activeCfg.keyVersion) {
               activeCfg = { ...activeCfg, keyVersion: rotatedVault.keyVersion, vaultDek: rotatedDek }
               cfg = activeCfg
-              await saveConfig(activeCfg)
+              await saveConfig(activeCfg, activeCfg.vaultId)
               state = await executeAccountSync(activeCfg)
             } else {
               throw err
@@ -200,26 +216,35 @@ export const useSyncStore = defineStore('sync', () => {
             throw err
           }
         }
-        if (config.value !== activeCfg) return
-        await saveConfig({ ...activeCfg, state })
+        if (runEpoch !== scopeEpoch || config.value !== activeCfg) return
+        await saveConfig({ ...activeCfg, state }, activeCfg.vaultId)
       } else {
         const legacyCfg = cfg
+        const startFinanceVaultId = finance.activeVaultId
+        const legacyStale = () =>
+          runEpoch !== scopeEpoch || config.value !== legacyCfg || finance.activeVaultId !== startFinanceVaultId
         const state = await syncOnce({
           api: createSyncApi(legacyCfg.serverKey),
           key: legacyCfg.key,
           state: legacyCfg.state,
           getLocal: () => finance.data,
           setLocal: (data) => {
-            if (config.value === legacyCfg) void finance.applySynced(data)
+            if (!legacyStale()) void finance.applySynced(data)
           },
+          shouldAbort: legacyStale,
         })
-        if (config.value !== legacyCfg) return
-        await saveConfig({ ...legacyCfg, state })
+        if (runEpoch !== scopeEpoch || config.value !== legacyCfg) return
+        await saveConfig({ ...legacyCfg, state }, null)
       }
+      if (runEpoch !== scopeEpoch) return
       status.value = 'synced'
       problem.value = null
     } catch (e) {
-      if (config.value !== cfg) return
+      if (e instanceof SyncAbortedError) {
+        if (config.value === cfg && status.value === 'syncing') status.value = 'idle'
+        return
+      }
+      if (runEpoch !== scopeEpoch || config.value !== cfg) return
       const p = problemOf(e, isAccount)
       if (p === 'unknown') console.error('Sincronizzazione non riuscita', e)
       problem.value = p
@@ -290,6 +315,7 @@ export const useSyncStore = defineStore('sync', () => {
 
   /** Sospende i trigger e rimuove `serverKey` e `SyncState.base` dalla RAM al blocco dell'app senza toccare IndexedDB. */
   function pauseForLock() {
+    scopeEpoch++
     stopTriggers()
     again = false
     scopedVaultId.value = null
@@ -314,6 +340,7 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function init(vaultId: string | null = null) {
+    scopeEpoch++
     stopTriggers()
     again = false
     const cleanId = vaultId?.trim() || null
@@ -361,10 +388,18 @@ export const useSyncStore = defineStore('sync', () => {
   }
 
   async function finishAccountConnect(vaultId: string, vaultDek: CryptoKey, keyVersion: number, state: SyncState) {
-    await saveConfig({ mode: 'account', vaultId, keyVersion, vaultDek, state })
+    scopedVaultId.value = vaultId
+    await saveConfig({ mode: 'account', vaultId, keyVersion, vaultDek, state }, vaultId)
     status.value = 'synced'
     problem.value = null
     startTriggers()
+  }
+
+  /** Adotta uno specifico `vaultId` come scope attivo senza ricaricare da capo lo store. */
+  function adoptVault(vaultId: string) {
+    const cleanId = vaultId.trim()
+    if (!cleanId) return
+    scopedVaultId.value = cleanId
   }
 
   /**
@@ -458,6 +493,7 @@ export const useSyncStore = defineStore('sync', () => {
 
   /** Scollega questo dispositivo: i dati restano qui e sul server, smette solo di sincronizzare. */
   async function disconnect() {
+    scopeEpoch++
     stopTriggers()
     again = false
     await saveConfig(null)
@@ -478,7 +514,9 @@ export const useSyncStore = defineStore('sync', () => {
     pendingChoice,
     serverKey: computed(() => (config.value && !isAccountSyncConfig(config.value) ? config.value.serverKey : '')),
     init,
+    adoptVault,
     pauseForLock,
+    waitForIdle,
     syncNow,
     connect,
     connectAccountVault,

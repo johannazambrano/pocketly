@@ -11,6 +11,7 @@ import {
   isEncryptedSyncConfigRecord,
   setLocalVaultKey,
   SYNC_CONFIG_KEY,
+  syncConfigKey,
   type LegacySyncConfigData,
 } from '@/services/localVault'
 import { useFinanceStore } from './finance'
@@ -226,8 +227,9 @@ describe('useSyncStore — cifratura sync-config at-rest e pauseForLock', () => 
     expect(sync.activeVaultId).toBe('vault-acc-1')
     expect(isEncryptedBackupV2(vaultPushSpy.mock.calls[0]?.[1])).toBe(true)
 
-    const savedCfg = idbStore.get(SYNC_CONFIG_KEY) as Parameters<typeof isAccountSyncConfig>[0]
+    const savedCfg = idbStore.get(syncConfigKey('vault-acc-1')) as Parameters<typeof isAccountSyncConfig>[0]
     expect(isAccountSyncConfig(savedCfg)).toBe(true)
+    expect(idbStore.has(SYNC_CONFIG_KEY)).toBe(false)
 
     // Modalità offline: non chiama il server e imposta stato offline
     vi.stubGlobal('navigator', { onLine: false })

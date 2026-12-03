@@ -15,6 +15,7 @@ import {
   HttpForbiddenError,
   HttpUnreachableError,
 } from '@/services/http'
+import { MasterKeyLockedError } from '@/stores/auth'
 import { buildRecoveryKeyText, mapAccountError, sanitizeDownloadFilename } from './authUi'
 
 describe('authUi', () => {
@@ -44,6 +45,7 @@ describe('authUi', () => {
     expect(mapAccountError(new HttpUnreachableError('offline'))).toBe('offline')
     expect(mapAccountError(new HttpForbiddenError())).toBe('forbidden')
     expect(mapAccountError(new HttpAuthError())).toBe('invalidCredentials')
+    expect(mapAccountError(new MasterKeyLockedError())).toBe('masterKeyLocked')
     expect(mapAccountError(new AuthUnlockError())).toBe('invalidRecoveryKey')
     expect(mapAccountError(new AuthCryptoFormatError('bad key'))).toBe('invalidRecoveryKey')
     expect(mapAccountError(new HttpApiError(409, 'username already exists', 'username_taken'))).toBe('usernameTaken')

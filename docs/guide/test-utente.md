@@ -27,6 +27,11 @@ source-files:
   - src/components/settings/SettingsIndex.vue
   - src/components/settings/SettingsDataSection.vue
   - src/components/settings/SettingsSecuritySection.vue
+  - src/components/settings/AccountRecoveryKeyModal.vue
+  - src/components/settings/AccountAuthPanel.vue
+  - src/components/settings/AccountManageSection.vue
+  - src/components/settings/VaultSharingSection.vue
+  - src/components/SyncSettings.vue
   - src/components/settings/SettingsAppearanceSection.vue
   - src/components/settings/SettingsAboutSection.vue
   - src/components/LockScreen.vue
@@ -53,7 +58,7 @@ source-files:
   - src/services/excelImport.ts
   - src/services/backup.ts
   - deploy/proxmox/update.sh
-verified: 2026-12-01
+verified: 2026-12-03
 ---
 
 # Guida: Piano di Test Utente (UAT)
@@ -268,3 +273,9 @@ Quando il rilascio alza il formato dati allo schema v3 (`CURRENT_SCHEMA_VERSION 
   - prova i password manager (Apple Passwords, Google Password Manager o un gestore esterno) su sblocco/cambio passphrase verificando che il PIN non venga proposto né salvato come password;
   - attiva in **Impostazioni → Notifiche** *«Nascondi importi e descrizioni nelle notifiche»* (`discreet`) verificando che i promemoria locali e push mostrino il messaggio generico senza importi o descrizioni;
   - verifica `LockScreen` e `/impostazioni/sicurezza` su tutte le **6 combinazioni piattaforma × tema**, poi disattiva il blocco locale verificando il ripristino in chiaro su IndexedDB.
+- [ ] **Account Zero-Knowledge, sessioni e condivisione Multi-Vault (`PKT-25` Fasi B1 e B2):**
+  - registra il primo account admin tramite invito CLI (`--create-invite --admin`) in `/impostazioni/sincronizzazione` (step 1 codice invito `one-time-code`, step 2 username + Master Password ≥ 12 caratteri con password manager reale);
+  - nella modale one-shot `AccountRecoveryKeyModal` verifica copia, download `.txt` (CSP `script-src 'self'` e `COOP: same-origin`) e stampa `@media print`; verifica anche cambio Master Password, lista/revoca sessioni dispositivi e recupero account con token reset admin + Recovery Key;
+  - emetti un invito membro dal pannello admin, registra un secondo utente e verifica su browser anonimo: creazione di un archivio condiviso in `VaultSharingSection`, controllo reciproco del **Safety Fingerprint**, invio/accettazione invito;
+  - conferma che il selettore archivio in `AppHeader` sia **nascosto** con 1 solo vault e **visibile** con ≥ 2 vault; alterna tra *Personale* e condiviso verificando in DevTools la separazione delle chiavi `finance-data:<vaultId>` e `sync-config:<vaultId>` e la sincronizzazione indipendente;
+  - rimuovi il collaboratore dal vault condiviso (rotazione `key_version + 1`) verificando che perda accesso immediato (`403`) e non possa leggere le modifiche successive, su tutte le **6 combinazioni piattaforma × tema**.

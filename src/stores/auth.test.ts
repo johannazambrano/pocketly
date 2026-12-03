@@ -24,7 +24,8 @@ import {
   type SyncConfigData,
 } from '@/services/localVault'
 import { createDefaultData } from '@/domain/defaults'
-import { AUTH_LOCAL_CONFIG_KEY, AUTH_VAULTS_META_KEY, isSafeAppPath, useAuthStore } from './auth'
+import { HttpAuthError } from '@/services/http'
+import { AUTH_LOCAL_CONFIG_KEY, AUTH_VAULTS_META_KEY, isSafeAppPath, MasterKeyLockedError, useAuthStore } from './auth'
 import { useBackupStore } from './backup'
 import { useFinanceStore } from './finance'
 import { useNotificationsStore } from './notifications'
@@ -1165,5 +1166,39 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     await vi.waitFor(() => expect(navCalls).toEqual(['/ricorrenti?vault=v-fam']))
     expect(auth.activeVaultId).toBe('v-fam')
     expect(finance.data.oneTimeExpenses.map((e) => e.name)).toEqual(['Spesa Casa condivisa'])
+  })
+
+  it('richiede unlockMasterKey dopo reload e distingue MasterKeyLockedError da HttpAuthError', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const auth = useAuthStore()
+    await auth.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    expect(auth.hasMasterKey).toBe(true)
+
+    // Simula reload app (nuovo store Pinia, cookie sessione presente, masterEncKey assente in RAM)
+    setActivePinia(createPinia())
+    const reloadedAuth = useAuthStore()
+    await reloadedAuth.refreshSession()
+    expect(reloadedAuth.isAuthenticated).toBe(true)
+    expect(reloadedAuth.hasMasterKey).toBe(false)
+
+    await expect(reloadedAuth.createSharedVault('Casa')).rejects.toBeInstanceOf(MasterKeyLockedError)
+    await expect(reloadedAuth.removeMemberAndRotateVaultKey('vault-shared', 'u-other')).rejects.toBeInstanceOf(
+      MasterKeyLockedError,
+    )
+
+    // Password errata -> HttpAuthError, non sblocca
+    await expect(reloadedAuth.unlockMasterKey('Password-Errata-99!')).rejects.toBeInstanceOf(HttpAuthError)
+    expect(reloadedAuth.hasMasterKey).toBe(false)
+
+    // Password corretta -> sblocca hasMasterKey e le DEK in RAM
+    await reloadedAuth.unlockMasterKey('Casa-Fiori-92!')
+    expect(reloadedAuth.hasMasterKey).toBe(true)
+    expect(reloadedAuth.getVaultDek('vault-personal-1')).not.toBeNull()
   })
 })

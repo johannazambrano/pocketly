@@ -67,7 +67,7 @@ source-files:
   - src/components/SubmitButton.vue
   - src/components/UpdatePrompt.vue
   - src/components/WelcomePanel.vue
-verified: 2026-12-02
+verified: 2026-12-03
 ---
 
 # Riferimento: Componenti e Viste
@@ -196,7 +196,7 @@ Gli errori stanno sotto il campo sbagliato, non in fondo al modulo: i moduli han
 - **`settings/AccountRecoveryKeyModal.vue`**: Modale one-shot per la Recovery Key Zero-Knowledge con copia, download Blob `.txt` e stampa in-page `@media print` compatibile con CSP/COOP.
 - **`settings/AccountAuthPanel.vue`**: Flussi login, registrazione 2-step su invito (`one-time-code` + `new-password` ≥ 12 caratteri) e recupero account con contratti HTML per password manager.
 - **`settings/AccountManageSection.vue`**: Gestione sessione account, cambio Master Password, dispositivi collegati con revoca immediata, condivisione archivi (`VaultSharingSection`) e pannello Admin (inviti monouso e token reset).
-- **`settings/VaultSharingSection.vue`**: Gestione archivi condivisi coppia/famiglia in `/impostazioni/sicurezza`: controllo inviti ricevuti con accettazione/rifiuto, creazione nuovo archivio condiviso, lista membri con **Safety Fingerprint**, verifica chiave prima dell'invito e rimozione collaboratore con rotazione DEK (`key_version + 1`). Se l'utente partecipa a ≥ 2 archivi, `AppHeader.vue` mostra inoltre un selettore compatto per cambiare archivio attivo.
+- **`settings/VaultSharingSection.vue`**: Gestione archivi condivisi coppia/famiglia in `/impostazioni/sicurezza`: sblocco in-session della `masterEncKey` con Master Password dopo un reload (`auth.unlockMasterKey`), controllo inviti ricevuti con accettazione/rifiuto, creazione nuovo archivio condiviso, lista membri con **Safety Fingerprint**, verifica chiave prima dell'invito e rimozione collaboratore con rotazione DEK (`key_version + 1`). Se l'utente partecipa a ≥ 2 archivi, `AppHeader.vue` mostra inoltre un selettore compatto per cambiare archivio attivo.
 - **`settings/SettingsAppearanceSection.vue`**: Sezione Aspetto e lingua (`/impostazioni/aspetto`): stile piattaforma, tema chiaro/scuro, lingua e «Riarmonizza i colori».
 - **`settings/SettingsAboutSection.vue`**: Sezione Informazioni (`/impostazioni/informazioni`): versione e build, controllo aggiornamenti PWA, ricarica forzata dal server e stato privacy/archiviazione persistente.
 - **`SyncSettings.vue`**: Gestione del collegamento al server di sincronizzazione (`/impostazioni/sincronizzazione`) tramite account Zero-Knowledge (`AccountAuthPanel`), migrazione guidata da sync legacy, visualizzazione stato e disconnessione pulita (`leaveServer`).

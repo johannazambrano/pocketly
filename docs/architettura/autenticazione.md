@@ -39,7 +39,7 @@ source-files:
   - deploy/proxmox/nginx/pocketly.conf
   - deploy/proxmox/pocketly-sync.service
   - vercel.json
-verified: 2026-12-02
+verified: 2026-12-03
 ---
 
 # Progetto e Piano Implementativo: Autenticazione (PKT-12)
@@ -253,7 +253,7 @@ Un singolo database `POCKETLY_DATA_DIR/pocketly.db` gestito con `sqlite3` della 
 
 ### 5.4 Multi-Vault sul Frontend
 - Se l'utente partecipa a un solo vault (personale), la UI non mostra alcun selettore aggiuntivo in `AppHeader.vue` (zero complessità per l'utente singolo).
-- Se l'utente partecipa a più vault (es. *Personale* + *Casa/Famiglia*), `AppHeader.vue` mostra un selettore compatto che invoca `auth.switchVault(vaultId)` chiudendo e riinizializzando in isolamento `finance`, `sync`, `backup` e `notifications`. La creazione di archivi condivisi, la verifica del Safety Fingerprint e l'accettazione/gestione di inviti e membri risiedono in [`VaultSharingSection.vue`](../../src/components/settings/VaultSharingSection.vue) dentro `/impostazioni/sicurezza`.
+- Se l'utente partecipa a più vault (es. *Personale* + *Casa/Famiglia*), `AppHeader.vue` mostra un selettore compatto che invoca `auth.switchVault(vaultId)` chiudendo e riinizializzando in isolamento `finance`, `sync`, `backup` e `notifications`. La creazione di archivi condivisi, la verifica del Safety Fingerprint e l'accettazione/gestione di inviti e membri risiedono in [`VaultSharingSection.vue`](../../src/components/settings/VaultSharingSection.vue) dentro `/impostazioni/sicurezza`. Poiché `masterEncKey` resta esclusivamente in RAM, dopo un ricaricamento della pagina `VaultSharingSection.vue` mostra un piccolo sblocco con Master Password (`auth.unlockMasterKey` / `MasterKeyLockedError`) prima di eseguire operazioni cifrate sui vault condivisi.
 - In IndexedDB le chiavi vengono namespaced per archivio tramite gli helper di [`localVault.ts`](../../src/services/localVault.ts) (`financeDataKey`, `syncConfigKey`, `backupMetaKey`, `notificationConfigKey`, `notificationShownKey`, oltre ad `ACTIVE_VAULT_ID_KEY` e `AUTH_VAULTS_META_KEY` per il boot offline), mantenendo `'finance-data'` come chiave di default e `migrateDefaultDataToVault` solo per il vault personale (senza contaminare gli archivi condivisi). Le migrazioni at-rest `migrateLocalStorageToEncrypted` / `migrateLocalStorageToPlaintext` cifrano e decifrano atomicamente tutte le chiavi multi-vault esistenti.
 - [`public/push-worker.js`](../../public/push-worker.js) isola `'notifications-shown:<vaultId>'` e prefissa il `tag` per `vaultId`, mantenendo ogni URL di destinazione compatibile con `safeAppPath` (`/ricorrenti?vault=<vaultId>`) e cambiando automaticamente archivio al clic tramite `handlePushNavigate`.
 

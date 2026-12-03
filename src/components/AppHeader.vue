@@ -8,7 +8,7 @@
  * - PC: barra chiara con il marchio, l'anno e il pulsante "+ Nuova spesa" con il nome dell'azione.
  */
 import { computed, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useFormat } from '@/i18n'
 import { TABS } from '@/router'
 import { useAppearanceStore } from '@/stores/appearance'
@@ -19,6 +19,7 @@ import { useUiStore } from '@/stores/ui'
 
 const { t, month, locale } = useFormat()
 const route = useRoute()
+const router = useRouter()
 const appearance = useAppearanceStore()
 const auth = useAuthStore()
 const finance = useFinanceStore()
@@ -34,6 +35,9 @@ async function onSwitchVault(event: Event) {
   switchingVault.value = true
   try {
     await auth.switchVault(targetId, locale.value)
+    if (sync.pendingChoice && route.path !== '/impostazioni/sincronizzazione') {
+      void router.push('/impostazioni/sincronizzazione')
+    }
   } finally {
     switchingVault.value = false
   }

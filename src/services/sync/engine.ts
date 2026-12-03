@@ -48,6 +48,14 @@ export class SyncBusyError extends Error {
   }
 }
 
+/** Ciclo annullato per cambio archivio o blocco locale mentre era attesa una risposta dal server. */
+export class SyncAbortedError extends Error {
+  constructor() {
+    super('sync aborted due to scope change')
+    this.name = 'SyncAbortedError'
+  }
+}
+
 const MAX_ATTEMPTS = 3
 
 export interface VaultSyncCipher {
@@ -167,6 +175,8 @@ export interface SyncContext {
   getLocal(): FinanceData
   /** Sostituisce i dati di questo dispositivo con quelli uniti. */
   setLocal(data: FinanceData): void
+  /** Controllo opzionale per abortire se nel frattempo è cambiato archivio o sessione. */
+  shouldAbort?(): boolean
 }
 
 function resolveCipher(ctx: SyncContext): SyncCipher {
@@ -186,7 +196,9 @@ export async function syncOnce(ctx: SyncContext): Promise<SyncState> {
   // voce sembrerebbe cambiata su questo dispositivo, e nell'unione vincerebbe sulle modifiche fatte altrove.
   const state = { ...ctx.state, base: parseBackup(snapshot(ctx.state.base)) }
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    if (ctx.shouldAbort?.()) throw new SyncAbortedError()
     const res = await ctx.api.pull(state.version)
+    if (ctx.shouldAbort?.()) throw new SyncAbortedError()
     let toPush: FinanceData
     let baseVersion: number
 
@@ -202,6 +214,7 @@ export async function syncOnce(ctx: SyncContext): Promise<SyncState> {
       baseVersion = res.version
     } else {
       const remote = await decodePayload(res.payload, cipher)
+      if (ctx.shouldAbort?.()) throw new SyncAbortedError()
       // Unione e scrittura sono sincrone: una modifica fatta mentre si aspettava il server non va persa.
       const merged = mergeFinanceData(state.base, snapshot(ctx.getLocal()), remote)
       if (!deepEqual(merged, snapshot(ctx.getLocal()))) ctx.setLocal(snapshot(merged))
@@ -210,6 +223,7 @@ export async function syncOnce(ctx: SyncContext): Promise<SyncState> {
       baseVersion = res.version
     }
 
+    if (ctx.shouldAbort?.()) throw new SyncAbortedError()
     const pushed = await ctx.api.push(baseVersion, await encodePayload(toPush, cipher))
     if (pushed.saved) return stateFor(pushed.version, toPush)
     // Conflitto: al giro successivo si scaricano i dati nuovi e si unisce di nuovo partendo dalla stessa base.

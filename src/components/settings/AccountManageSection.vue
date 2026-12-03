@@ -150,7 +150,8 @@ async function handleLogout() {
   busy.value = true
   try {
     await notifications.leaveServer()
-    await sync.disconnect()
+    sync.pauseForLock()
+    await sync.waitForIdle()
     await auth.logoutAccount()
     if (finance.activeVaultId !== null) {
       notifications.cleanup()

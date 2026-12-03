@@ -122,6 +122,13 @@ function isValidAuthLocalConfig(raw: unknown): raw is AuthLocalConfig {
   return true
 }
 
+export class MasterKeyLockedError extends Error {
+  constructor() {
+    super('master key locked')
+    this.name = 'MasterKeyLockedError'
+  }
+}
+
 export function isSafeAppPath(url: string): boolean {
   return typeof url === 'string' && url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\')
 }
@@ -167,6 +174,7 @@ export const useAuthStore = defineStore('auth', () => {
   const serverAuthMode = ref<AuthMode | null>(null)
   const accountSessionExpired = ref(false)
   const hasAccessToken = ref(false)
+  const hasMasterKey = ref(false)
 
   let accessToken: string | null = null
   let accessTokenExpiresAt = 0
@@ -174,6 +182,11 @@ export const useAuthStore = defineStore('auth', () => {
   const vaultDeks = new Map<string, CryptoKey>()
   const vaultKeyVersions = new Map<string, number>()
   let refreshInFlight: Promise<string | null> | null = null
+
+  function setMasterEncKey(key: CryptoKey | null): void {
+    masterEncKey = key
+    hasMasterKey.value = key !== null
+  }
 
   const isAuthenticated = computed(() => accountUser.value !== null && !accountSessionExpired.value)
   const isAdmin = computed(() => accountUser.value?.role === 'admin')
@@ -185,7 +198,7 @@ export const useAuthStore = defineStore('auth', () => {
     accessToken = null
     accessTokenExpiresAt = 0
     hasAccessToken.value = false
-    masterEncKey = null
+    setMasterEncKey(null)
     vaultDeks.clear()
     vaultKeyVersions.clear()
     refreshInFlight = null
@@ -382,6 +395,9 @@ export const useAuthStore = defineStore('auth', () => {
     await finance.init(locale, bootVaultId)
     if (finance.loadError) return
     await Promise.all([backup.init(bootVaultId), sync.init(bootVaultId), notifications.init(bootVaultId)])
+    if (accountVaults.value.length > 0 && !isAuthenticated.value) {
+      void refreshSession()
+    }
   }
 
   async function switchVault(
@@ -396,6 +412,7 @@ export const useAuthStore = defineStore('auth', () => {
     sync.pauseForLock()
     notifications.cleanup()
     backup.cleanup()
+    await sync.waitForIdle()
     await finance.dispose()
 
     activeVaultId.value = targetVaultId
@@ -419,6 +436,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (!cleanId) return
     activeVaultId.value = cleanId
     await persistVaultMeta(accountVaults.value, cleanId)
+    sync.adoptVault(cleanId)
     await Promise.all([finance.adoptVault(cleanId), backup.adoptVault(cleanId)])
   }
 
@@ -913,7 +931,7 @@ export const useAuthStore = defineStore('auth', () => {
       deviceName: (input.deviceName ?? defaultDeviceName()).trim().slice(0, 120) || 'Pocketly Web',
     })
 
-    masterEncKey = derived.masterEncKey
+    setMasterEncKey(derived.masterEncKey)
     vaultDeks.clear()
     vaultKeyVersions.clear()
     const personalVault = session.vaults.find((v) => v.kind === 'personal') ?? session.vaults[0]
@@ -954,7 +972,7 @@ export const useAuthStore = defineStore('auth', () => {
       deviceName: (input.deviceName ?? defaultDeviceName()).trim().slice(0, 120) || 'Pocketly Web',
     })
 
-    masterEncKey = derived.masterEncKey
+    setMasterEncKey(derived.masterEncKey)
     await unlockVaultDeksFromList(session.vaults, session.user, derived.masterEncKey, { reset: true })
     applySessionPayload(session)
     serverAuthMode.value = 'accounts'
@@ -1030,7 +1048,7 @@ export const useAuthStore = defineStore('auth', () => {
       }),
     )
 
-    masterEncKey = newDerived.masterEncKey
+    setMasterEncKey(newDerived.masterEncKey)
     vaultDeks.clear()
     vaultKeyVersions.clear()
     for (const [id, dek] of nextRamDeks) vaultDeks.set(id, dek)
@@ -1100,7 +1118,7 @@ export const useAuthStore = defineStore('auth', () => {
       deviceName: (input.deviceName ?? defaultDeviceName()).trim().slice(0, 120) || 'Pocketly Web',
     })
 
-    masterEncKey = newDerived.masterEncKey
+    setMasterEncKey(newDerived.masterEncKey)
     await unlockVaultDeksFromList(session.vaults, session.user, newDerived.masterEncKey, {
       reset: true,
       ignoreFailures: true,
@@ -1108,6 +1126,26 @@ export const useAuthStore = defineStore('auth', () => {
     applySessionPayload(session)
     serverAuthMode.value = 'accounts'
     return { session, vaultDeks: new Map(vaultDeks) }
+  }
+
+  /**
+   * Ripristina in RAM `masterEncKey` e le `vaultDEK` mancanti dopo un reload pagina
+   * verificando la Master Password dell'utente correntemente autenticato.
+   */
+  async function unlockMasterKey(masterPassword: string): Promise<void> {
+    const user = accountUser.value
+    if (!user || !masterPassword) throw new HttpAuthError()
+    const derived = await deriveAccountKeys(masterPassword, user.kdfSalt, user.kdfIterations)
+    let privBytes: Uint8Array
+    try {
+      privBytes = await decryptUserPrivateKey(user.encryptedPrivateKey, derived.masterEncKey, user.username)
+    } catch (err) {
+      if (err instanceof AuthUnlockError) throw new HttpAuthError()
+      throw err
+    }
+    privBytes.fill(0)
+    setMasterEncKey(derived.masterEncKey)
+    await unlockVaultDeksFromList(accountVaults.value, user, derived.masterEncKey, { ignoreFailures: true })
   }
 
   function getVaultDek(vaultId: string): CryptoKey | null {
@@ -1136,7 +1174,8 @@ export const useAuthStore = defineStore('auth', () => {
     runWithToken((token) => authApi.createPasswordReset(token, targetUsername, ttlHours))
 
   async function createSharedVault(name: string): Promise<VaultMembership> {
-    if (!masterEncKey) throw new HttpAuthError()
+    if (!accountUser.value) throw new HttpAuthError()
+    if (!masterEncKey) throw new MasterKeyLockedError()
     const extractableDek = await generateVaultDek(true)
     const wrappedDek = await wrapVaultDek(extractableDek, masterEncKey)
     const created = await runWithToken((token) => authApi.createVault(token, { name, kind: 'shared', wrappedDek }))
@@ -1182,7 +1221,8 @@ export const useAuthStore = defineStore('auth', () => {
     targetUsername: string,
   ): Promise<{ invite: CreatedVaultInvite; recipientFingerprint: string }> {
     const user = accountUser.value
-    if (!masterEncKey || !user) throw new HttpAuthError()
+    if (!user) throw new HttpAuthError()
+    if (!masterEncKey) throw new MasterKeyLockedError()
     const vault = accountVaults.value.find((v) => v.id === vaultId)
     if (!vault || vault.kind !== 'shared' || vault.role !== 'owner') {
       throw new Error('owner shared vault membership required')
@@ -1215,7 +1255,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function acceptVaultInvite(invite: ReceivedVaultInvite): Promise<VaultMembership> {
     const user = accountUser.value
-    if (!masterEncKey || !user) throw new HttpAuthError()
+    if (!user) throw new HttpAuthError()
+    if (!masterEncKey) throw new MasterKeyLockedError()
     const privBytes = await decryptUserPrivateKey(user.encryptedPrivateKey, masterEncKey, user.username)
     let rewrappedForMe: string
     try {
@@ -1250,7 +1291,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function removeMemberAndRotateVaultKey(vaultId: string, targetUserId: string): Promise<RemoveVaultMemberResult> {
     const user = accountUser.value
-    if (!masterEncKey || !user) throw new HttpAuthError()
+    if (!user) throw new HttpAuthError()
+    if (!masterEncKey) throw new MasterKeyLockedError()
     const membersInfo = await listVaultMembers(vaultId)
     if (membersInfo.vault.kind !== 'shared') {
       throw new Error('cannot rotate personal vault')
@@ -1313,6 +1355,7 @@ export const useAuthStore = defineStore('auth', () => {
     serverAuthMode,
     accountSessionExpired,
     hasAccessToken,
+    hasMasterKey,
     isAuthenticated,
     isAdmin,
     authenticatedCall,
@@ -1341,6 +1384,7 @@ export const useAuthStore = defineStore('auth', () => {
     logoutAccount,
     changeAccountPassword,
     recoverAccount,
+    unlockMasterKey,
     getVaultDek,
     setActiveVault,
     switchVault,

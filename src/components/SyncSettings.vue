@@ -68,9 +68,13 @@ async function finishRecoveryModal() {
       }
       await sync.disconnect()
     }
-    await auth.adoptVaultContext(pending.vaultId)
-    const outcome = await sync.connectAccountVault(pending.vaultId, pending.vaultDek, pending.keyVersion)
-    if (outcome === 'done') {
+    await auth.switchVault(pending.vaultId, locale.value)
+    if (!sync.enabled && !sync.pendingChoice) {
+      const outcome = await sync.connectAccountVault(pending.vaultId, pending.vaultDek, pending.keyVersion)
+      if (outcome === 'done') {
+        ui.toast(t('account.register.successToast'))
+      }
+    } else if (sync.enabled) {
       ui.toast(t('account.register.successToast'))
     }
     onConnected()

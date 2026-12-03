@@ -6,19 +6,26 @@
  * - Invito membro con verifica preventiva Safety Fingerprint (`SHA-256(publicKey)`)
  * - Rimozione membro con rotazione atomica `key_version + 1` (*forward secrecy*)
  */
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { useFormat } from '@/i18n'
 import type { ReceivedVaultInvite, VaultMembersResponse } from '@/services/auth/api'
 import { computeSafetyFingerprint, normalizeUsername } from '@/services/authCrypto'
 import { useAuthStore } from '@/stores/auth'
+import { useSyncStore } from '@/stores/sync'
 import { useUiStore } from '@/stores/ui'
 import { mapAccountError } from '@/utils/authUi'
 
 const { t, locale } = useFormat()
+const router = useRouter()
 const auth = useAuthStore()
+const sync = useSyncStore()
 const ui = useUiStore()
 
 const busy = ref(false)
+const unlockPassword = ref('')
+const showUnlockPass = ref(false)
+const unlockError = ref('')
 const pendingInvites = ref<ReceivedVaultInvite[]>([])
 const loadingInvites = ref(false)
 const invitesError = ref('')
@@ -112,13 +119,38 @@ async function loadMembers(vaultId = selectedSharedId.value) {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   if (!auth.isAuthenticated) return
+  await auth.refreshVaults().catch(() => {})
   void refreshPendingInvites()
   if (selectedSharedId.value) {
     void loadMembers(selectedSharedId.value)
   }
 })
+
+onBeforeUnmount(() => {
+  unlockPassword.value = ''
+})
+
+async function handleUnlockMasterKey() {
+  if (!unlockPassword.value || busy.value) return
+  busy.value = true
+  unlockError.value = ''
+  try {
+    await auth.unlockMasterKey(unlockPassword.value)
+    unlockPassword.value = ''
+    showUnlockPass.value = false
+    invitesError.value = ''
+    createError.value = ''
+    membersError.value = ''
+    inviteError.value = ''
+    ui.toast(t('vaults.unlockSuccessToast'))
+  } catch (e) {
+    unlockError.value = t(`account.errors.${mapAccountError(e)}`)
+  } finally {
+    busy.value = false
+  }
+}
 
 async function handleCreateSharedVault() {
   const cleanName = newVaultName.value.trim()
@@ -246,6 +278,9 @@ async function handleOpenSelectedVault() {
   busy.value = true
   try {
     await auth.switchVault(activeSharedVault.value.id, locale.value)
+    if (sync.pendingChoice) {
+      void router.push('/impostazioni/sincronizzazione')
+    }
   } finally {
     busy.value = false
   }
@@ -268,6 +303,40 @@ async function handleOpenSelectedVault() {
         {{ t('vaults.refreshInvites') }}
       </button>
     </div>
+
+    <!-- Sblocco chiavi di condivisione dopo reload (Master Password solo in RAM) -->
+    <form
+      v-if="!auth.hasMasterKey"
+      class="space-y-2 rounded-lg border border-caution-line bg-caution-soft px-3 py-2.5 text-xs"
+      @submit.prevent="handleUnlockMasterKey"
+    >
+      <p class="font-semibold text-caution-strong">{{ t('vaults.unlockTitle') }}</p>
+      <p class="text-caution-strong">{{ t('vaults.unlockHint') }}</p>
+      <div class="flex flex-wrap items-end gap-2">
+        <div class="relative min-w-44 flex-1">
+          <input
+            v-model="unlockPassword"
+            :type="showUnlockPass ? 'text' : 'password'"
+            autocomplete="current-password"
+            class="field bg-surface pr-10"
+            :placeholder="t('vaults.unlockPlaceholder')"
+            :aria-label="t('vaults.unlockPlaceholder')"
+          />
+          <button
+            type="button"
+            class="absolute inset-y-0 right-1 flex min-w-9 items-center justify-center text-ink-4 hover:text-ink-2"
+            :aria-label="showUnlockPass ? t('lock.hidePassphrase') : t('lock.showPassphrase')"
+            @click="showUnlockPass = !showUnlockPass"
+          >
+            <i class="fa-solid" :class="showUnlockPass ? 'fa-eye-slash' : 'fa-eye'" aria-hidden="true"></i>
+          </button>
+        </div>
+        <button type="submit" class="btn-primary min-h-10 shrink-0 text-xs" :disabled="busy || !unlockPassword">
+          {{ t('vaults.unlockButton') }}
+        </button>
+      </div>
+      <p v-if="unlockError" class="text-xs text-negative" role="alert">{{ unlockError }}</p>
+    </form>
 
     <!-- Inviti ricevuti in attesa -->
     <div v-if="pendingInvites.length || invitesError" class="space-y-2">
