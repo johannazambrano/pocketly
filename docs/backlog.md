@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-12-01
+verified: 2026-12-03
 ---
 
 # Backlog di Pocketly
@@ -50,6 +50,10 @@ collegamento, senza ripeterne il testo.
 | PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto | — | Jonny |
 | PKT-27 | Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15) | in corso | media | Johanna |
 | PKT-28 | Interazione nativa PWA, long press e animazioni OS-adattive | da fare | media | libero |
+| PKT-29 | Beta pubblica: registrazione aperta, SMTP, dominio HTTPS ed eliminazione account | da fare | media | libero |
+| PKT-29.1 | [Beta pubblica] Backend SQLite v2, mailer SMTP stdlib, modalità `open` e `DELETE /api/account` | da fare | media | libero |
+| PKT-29.2 | [Beta pubblica] UI/store registrazione aperta, verifica/gestione email ed eliminazione account | da fare | media | libero |
+| PKT-29.3 | [Beta pubblica] Deploy dominio HTTPS (Nginx + Let's Encrypt + HSTS), `smtp-test` e backup WAL | da fare | media | libero |
 
 Stati possibili: `da fare`, `in corso`, `in attesa di …`, `idea da decidere`, `fatto nel ramo, da unire`, `fatto`, `annullato`.
 
@@ -624,3 +628,39 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Fatto quando:** regole native app shell e gettoni movimento/pressione su tutte e 6 le combinazioni in `src/style.css`, utility pure testate (`longPress`, `contextMenuLayout`, `sheetDrag`, `overlayStack`, `haptics`), composable `useLongPress`, `ContextMenuHost` integrato in `App.vue` + viste/componenti target, animazioni OS e drag-to-dismiss su `BaseModal`/`BottomNav`, chiavi `it`/`en` e documentazione aggiornati; `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi; verifica manuale sulle 6 combinazioni piattaforma × tema e sui dispositivi reali.
 - **Storia:**
   - 2026-11-25 aperta con progetto e piano implementativo salvato in [architettura/interazione-nativa-pwa.md](architettura/interazione-nativa-pwa.md).
+
+### PKT-29 — Beta pubblica: registrazione aperta, SMTP, dominio HTTPS ed eliminazione account
+- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Dipendenze:** `PKT-25` (da unire da `feature/pkt-25-autenticazione` in `develop`).
+- **Perché:** consentire la distribuzione di Pocketly a utenti reali esterni su dominio HTTPS pubblico (mantenendo intatti la modalità self-hosted su invito e il modello Zero-Knowledge) tramite registrazione aperta opzionale con verifica email SMTP, recupero password self-service via email (sempre vincolato alla `Recovery Key`), cancellazione completa dell'account da Impostazioni e profilo di deploy pubblico con Let's Encrypt, HSTS e backup online SQLite WAL.
+- **Sotto-task operativi:** tutte le decisioni confermate, i diagrammi di flusso, le specifiche tecniche e i criteri di verifica sono salvati in [Progetto e Piano Implementativo: Beta Pubblica](architettura/beta-pubblica.md), suddivisi in 3 sotto-task sequenziali: `PKT-29.1` (backend SQLite v2, SMTP stdlib e `DELETE /api/account`), `PKT-29.2` (frontend UI/store/i18n) e `PKT-29.3` (deploy dominio HTTPS, `smtp-test` e backup WAL).
+- **Fatto quando:** tutti i sotto-task `PKT-29.1`–`PKT-29.3` sono completati, testati (incluso stub SMTP in memoria, test end-to-end locale e dominio HTTPS di prova), verificati su tutte le 6 combinazioni piattaforma × tema, con `mappa-codice.md` e documentazione aggiornati e `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi.
+- **Storia:**
+  - 2026-12-03 aperta con progetto e piano implementativo salvato in [architettura/beta-pubblica.md](architettura/beta-pubblica.md).
+
+#### PKT-29.1 — [Beta pubblica] Backend SQLite v2, mailer SMTP stdlib, modalità `open` e `DELETE /api/account`
+- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Dipendenze:** `PKT-25` (in `develop`).
+- **Perché:** introdurre sul backend la migrazione idempotente SQLite v1 → v2 (`email`, `email_hash`, `email_verified_at`, `email_verifications`), il mailer senza dipendenze esterne (`server/mailer.py` con `smtplib`/`ssl`/`email.message`), la modalità configurabile `POCKETLY_REGISTRATION_MODE=open` (con email obbligatoria e verifica non bloccante per la sync iniziale, predisposta per futura verifica bloccante), il reset password self-service anti-enumerazione (`POST /api/auth/request-reset`), la verifica/gestione email e la rimozione atomica dell'account (`DELETE /api/account` con guardia `409 sole_shared_vault_owner`).
+- **Come partire:** seguire [beta-pubblica.md §2 e §3 (PKT-29.1)](architettura/beta-pubblica.md#pkt-291--backend-sqlite-v2-mailer-smtp-stdlib-modalità-open-ed-eliminazione-account), aggiornando `server/db.py`, `server/auth.py`, `server/main.py` e creando `server/mailer.py`.
+- **Fatto quando:** test `unittest` (`npm run test:server`) coprono migrazione v1 → v2, registrazione `invite`/`open`, `POCKETLY_MAX_USERS`, invio email con `Mailer` mockato senza PII nei log, anti-enumerazione e rate limit su `request-reset`, verifica email e `DELETE /api/account` (incluso `409` per `owner` solitario di vault condivisi, revoca RAM sessioni e clear cookie); aggiornati `mappa-codice.md`, `backend.md`, `autenticazione.md` e `sicurezza.md`; `npm run docs:check` verde.
+- **Storia:**
+  - 2026-12-03 aperta dalla scomposizione di `PKT-29`.
+
+#### PKT-29.2 — [Beta pubblica] UI/store registrazione aperta, verifica/gestione email ed eliminazione account
+- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Dipendenze:** `PKT-29.1`.
+- **Perché:** adattare il frontend alle capability esposte da `GET /api/health` (`registrationMode`, `emailEnabled`, `emailRequired`), gestire registrazione aperta senza invito, verifica email da link con pulizia URL, richiesta reset self-service via email (con avviso chiaro sulla `Recovery Key`), stato/rinvio/cambio email in Impostazioni ed eliminazione account self-service con eventuale cancellazione locale opzionale.
+- **Come partire:** seguire [beta-pubblica.md §3 (PKT-29.2)](architettura/beta-pubblica.md#pkt-292--frontend-ui-store-e-traduzioni-iten), aggiornando `src/services/auth/api.ts`, `src/stores/auth.ts`, `src/components/settings/AccountAuthPanel.vue`, `src/components/settings/AccountManageSection.vue` e `src/i18n/{it,en}.ts`.
+- **Fatto quando:** test client (`api.test.ts`, `auth.test.ts`, compilazione esaustiva `it`/`en` in `authUi.test.ts`) e verifica visiva su tutte le 6 combinazioni `ios | android | desktop × light | dark` con soli gettoni semantici di `src/style.css`; documentazione frontend aggiornata; `npm run test`, `npm run typecheck`, `npm run build` e `npm run docs:check` tutti verdi.
+- **Storia:**
+  - 2026-12-03 aperta dalla scomposizione di `PKT-29`.
+
+#### PKT-29.3 — [Beta pubblica] Deploy dominio HTTPS (Nginx + Let's Encrypt + HSTS), `smtp-test` e backup WAL
+- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Dipendenze:** `PKT-29.1`.
+- **Perché:** fornire configurazione e procedure pronte per esporre Pocketly su un dominio HTTPS pubblico su VPS Linux con Nginx + Certbot/Let's Encrypt e HSTS abilitato (tenendo separato il template IP LAN senza HSTS), un comando CLI per collaudare l'SMTP del server e un backup giornaliero consistente a caldo del DB SQLite WAL con retention automatica.
+- **Come partire:** seguire [beta-pubblica.md §3 (PKT-29.3)](architettura/beta-pubblica.md#pkt-293--deploy-dominio-https-cli-smtp-test-e-backup-automatico-sqlite-wal), aggiungendo `deploy/proxmox/nginx/pocketly-domain.conf`, `deploy/proxmox/backup-db.sh`, `pocketly-backup.{service,timer}` e aggiornando `server/cli.py`, `deploy/proxmox/install-sync.sh` e `deploy/proxmox/README.md`.
+- **Fatto quando:** `bash -n` sugli script shell positivo, test su `cli.py smtp-test`, verifica `curl` intestazioni HSTS/CSP/COOP e WebAuthn PRF su dominio HTTPS di staging, backup WAL verificato con `PRAGMA quick_check` e timer `systemd` funzionante; `mappa-codice.md`, `deploy.md`, `sicurezza.md` e `npm run docs:check` tutti verdi.
+- **Storia:**
+  - 2026-12-03 aperta dalla scomposizione di `PKT-29`.

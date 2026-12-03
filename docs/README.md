@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-30
+verified: 2026-12-03
 ---
 
 # Indice della Documentazione di Pocketly
@@ -24,6 +24,7 @@ Benvenuto nella documentazione di **Pocketly**. Questo indice è strutturato per
 | Devo comprendere il **server Python** e le notifiche Web Push | [Architettura Backend](architettura/backend.md) |
 | Voglio valutare la **scalabilità** dell'app e il piano evolutivo | [Analisi e Progetto di Scalabilità](architettura/scalabilita.md) |
 | Voglio consultare il progetto di **autenticazione, blocco locale e multi-utente** | [Progetto Autenticazione](architettura/autenticazione.md) |
+| Voglio consultare il piano per la **beta pubblica** (registrazione aperta, SMTP, dominio HTTPS, eliminazione account) | [Progetto Beta Pubblica](architettura/beta-pubblica.md) |
 | Voglio consultare il progetto e piano della **sezione Patrimonio** | [Progetto Sezione Patrimonio](architettura/patrimonio.md) |
 | Voglio consultare l'analisi su **struttura, modularità e manutenibilità** | [Analisi e Piano di Miglioramento Strutturale](architettura/struttura-e-manutenibilita.md) |
 | Voglio consultare il progetto di **interazione nativa PWA, long press e animazioni OS** | [Progetto Interazione Nativa PWA](architettura/interazione-nativa-pwa.md) |
@@ -54,6 +55,7 @@ docs/
 │   ├── backend.md                     <-- Server Python (zero-deps), API REST, VAPID
 │   ├── scalabilita.md                 <-- Analisi limiti e progetto evolutivo (PKT-13)
 │   ├── autenticazione.md              <-- Progetto e piano autenticazione Zero-Knowledge (PKT-12)
+│   ├── beta-pubblica.md               <-- Progetto e piano beta pubblica, SMTP e dominio HTTPS (PKT-29)
 │   ├── patrimonio.md                  <-- Progetto e piano implementativo Patrimonio (PKT-22)
 │   ├── sicurezza.md                   <-- Analisi di sicurezza e correzioni (PKT-14)
 │   ├── struttura-e-manutenibilita.md  <-- Analisi struttura e piano refactoring (PKT-15)
