@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-23
+verified: 2026-12-16
 ---
 
 # Backlog di Pocketly
@@ -39,6 +39,7 @@ collegamento, senza ripeterne il testo.
 | PKT-24 | Scegliere cosa mostrare nella Dashboard | idea da decidere | bassa | libero |
 | PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | da fare | media | libero |
 | PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto nel ramo, da unire | media | Jonny |
+| PKT-29 | Categoria e metodo dei moduli nuovi dai primi del menu | fatto nel ramo, da unire | media | Jonny |
 
 Stati possibili: `da fare`, `in corso`, `in attesa di …`, `idea da decidere`, `fatto nel ramo, da unire`, `fatto`, `annullato`.
 
@@ -429,3 +430,11 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-23 aperta e implementata nel ramo `fix/modale-scroll-ios` (Jonny, `ecc4017`): introdotta `modalViewport.ts` con test unitari, aggiornati `BaseModal.vue`, `TransactionForm.vue`, `style.css` e documentazione (`mappa-codice.md`, `componenti-e-viste.md`, `frontend.md`).
   - 2026-11-23 seconda iterazione dopo prova su iPhone (`1b514c6`): `touch-manipulation` sul corpo e `overflow-y-hidden touch-pan-x will-change-scroll` sui chip «Frequenti».
   - 2026-11-23 terza iterazione dopo prova su iPhone: azzeramento derive `visualViewport.offsetTop`, reflow reale post-tastiera (`refreshHorizontalScrollers` a 350 ms) e fallback `createHorizontalDragFallback` su `scrollLeft` (con soppressione click accidentali) se `WKChildScrollView` resta bloccato alla prima apertura con tastiera. Da riprovare su iPhone e unire in `develop`.
+
+### PKT-29 — Categoria e metodo dei moduli nuovi dai primi del menu
+- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
+- **Perché:** nei moduli di inserimento categoria e metodo partivano dall'ultima voce usata dello stesso tipo (`finance.lastUsedTags`), riproponendo una scelta precedente invece del primo elemento del menu a tendina.
+- **Come:** `finance.defaultTags()` restituisce i primi elementi di `finance.sortedTags` (ordine alfabetico del menu); `TransactionForm`, `RecurringForm` e `QuickExpenseForm` lo usano per le voci nuove. Modifica, preset rapido, «Frequenti» e duplicazione conservano i valori espliciti. Rimosso `finance.lastUsedTags`.
+- **Fatto quando:** test unitari verdi, `typecheck`, `test:server`, `build` e `docs:check` verdi, documentazione aggiornata; verificato che spese ed entrate nuove partano da «Altro» e «Bonifico», anche dopo aver salvato voci con altri tag, e che modifica/preset/Frequenti/duplicazione restino invariati.
+- **Storia:**
+  - 2026-12-16 aperta e implementata nel ramo `fix/menu-tag-primi-elenco` (Jonny): `defaultTags` in `finance.ts` con test; aggiornati `TransactionForm.vue`, `RecurringForm.vue`, `QuickExpenseForm.vue` e `componenti-e-viste.md`.

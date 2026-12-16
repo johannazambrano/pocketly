@@ -115,7 +115,7 @@ watch(
     if (!open) return
     const i = props.item
     fe.clear()
-    const last = finance.lastUsedTags('recurring')
+    const defaults = finance.defaultTags()
     scope.value = fromCharge.value ? 'one' : 'from'
     const initialNotifications = i
       ? (i.notifications ? [...i.notifications] : [])
@@ -129,8 +129,8 @@ watch(
       // Di default la ricorrenza parte da gennaio dell'anno selezionato.
       startDate: (i && splitDate.value) || i?.startDate || toIsoDate(finance.selectedYear, 0, 1),
       endDate: i?.endDate ?? '',
-      categoryId: i?.categoryId ?? last.categoryId,
-      paymentMethodId: i?.paymentMethodId ?? last.paymentMethodId,
+      categoryId: i?.categoryId ?? defaults.categoryId,
+      paymentMethodId: i?.paymentMethodId ?? defaults.paymentMethodId,
       notifications: initialNotifications,
       chargeAmount: i ? amountInput(exception?.amount ?? i.amount) : '',
       chargeDate: exception?.movedTo ?? props.occurrence ?? '',

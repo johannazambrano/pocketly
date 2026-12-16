@@ -43,13 +43,13 @@ watch(
     if (!open) return
     const q = props.item
     fe.clear()
-    const last = finance.lastUsedTags('oneTime')
+    const defaults = finance.defaultTags()
     Object.assign(form, {
       name: q?.name ?? '',
       amount: q?.amount ? amountInput(q.amount) : '',
-      // Come nel modulo spesa: un rapido nuovo parte da categoria e metodo dell'ultima spesa variabile.
-      categoryId: (q?.categoryId && finance.tag('categories', q.categoryId)?.id) || last.categoryId,
-      paymentMethodId: (q?.paymentMethodId && finance.tag('paymentMethods', q.paymentMethodId)?.id) || last.paymentMethodId,
+      // Come negli altri moduli: un rapido nuovo parte da categoria e metodo dei primi dell'elenco.
+      categoryId: (q?.categoryId && finance.tag('categories', q.categoryId)?.id) || defaults.categoryId,
+      paymentMethodId: (q?.paymentMethodId && finance.tag('paymentMethods', q.paymentMethodId)?.id) || defaults.paymentMethodId,
       notes: q?.notes ?? '',
       tagIds: q?.tagIds ? [...q.tagIds] : [],
     })
