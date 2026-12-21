@@ -254,4 +254,41 @@ describe('useSyncStore — cifratura sync-config at-rest e pauseForLock', () => 
     expect(sync.status).toBe('error')
     expect(sync.problem).toBe('legacyRetired')
   })
+
+  it('disconnect attende il ciclo di sync in volo prima di rimuovere sync-config da IndexedDB', async () => {
+    const finance = useFinanceStore()
+    await finance.init('it')
+    const sync = useSyncStore()
+    serverAuthModeSpy.mockReturnValue('accounts')
+
+    const vaultDek = await generateVaultDek(false)
+    idbStore.set(syncConfigKey('vault-race-1'), {
+      mode: 'account',
+      vaultId: 'vault-race-1',
+      keyVersion: 1,
+      vaultDek,
+      state: { version: 1, base: createDefaultData('it'), lastSyncedAt: '2026-12-01T00:00:00.000Z' },
+    })
+
+    vaultPullSpy.mockClear()
+    vaultPushSpy.mockClear()
+    let resolvePull!: (value: { changed: true; version: number; payload: null }) => void
+    const pullPromise = new Promise<{ changed: true; version: number; payload: null }>((resolve) => {
+      resolvePull = resolve
+    })
+    vaultPullSpy.mockImplementationOnce(() => pullPromise)
+
+    // init() carica la config e lancia subito syncNow(), che resta sospesa sulla pull.
+    const initDone = sync.init('vault-race-1')
+    await vi.waitFor(() => expect(vaultPullSpy).toHaveBeenCalledTimes(1))
+
+    // disconnect() deve aspettare che la sync in volo termini e lasciare la chiave eliminata.
+    const disconnectDone = sync.disconnect()
+    resolvePull({ changed: true, version: 1, payload: null })
+    await Promise.all([disconnectDone, initDone])
+
+    expect(sync.enabled).toBe(false)
+    expect(idbStore.has(syncConfigKey('vault-race-1'))).toBe(false)
+    expect(vaultPushSpy).not.toHaveBeenCalled()
+  })
 })

@@ -30,14 +30,25 @@ const showVaultSwitcher = computed(() => auth.accountVaults.length >= 2)
 const activeVaultValue = computed(() => auth.activeVaultId ?? auth.accountVaults[0]?.id ?? '')
 
 async function onSwitchVault(event: Event) {
-  const targetId = (event.target as HTMLSelectElement).value
+  const select = event.target as HTMLSelectElement
+  const targetId = select.value
   if (!targetId || switchingVault.value) return
   switchingVault.value = true
   try {
     await auth.switchVault(targetId, locale.value)
     if (sync.pendingChoice && route.path !== '/impostazioni/sincronizzazione') {
       void router.push('/impostazioni/sincronizzazione')
+    } else if (!sync.enabled && sync.available && !auth.hasMasterKey) {
+      ui.toast(t('vaults.unlockRequiredForSync'), 'success', {
+        actions:
+          route.path === '/impostazioni/sicurezza'
+            ? undefined
+            : [{ label: t('vaults.unlockButton'), onClick: () => void router.push('/impostazioni/sicurezza') }],
+      })
     }
+  } catch (e) {
+    ui.toast(t(`sync.problem.${sync.problemOf(e)}`), 'error')
+    select.value = activeVaultValue.value
   } finally {
     switchingVault.value = false
   }

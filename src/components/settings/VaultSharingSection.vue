@@ -145,6 +145,9 @@ async function handleUnlockMasterKey() {
     membersError.value = ''
     inviteError.value = ''
     ui.toast(t('vaults.unlockSuccessToast'))
+    if (sync.pendingChoice) {
+      void router.push('/impostazioni/sincronizzazione')
+    }
   } catch (e) {
     unlockError.value = t(`account.errors.${mapAccountError(e)}`)
   } finally {
@@ -276,11 +279,16 @@ async function handleRemoveMember(userId: string, username: string) {
 async function handleOpenSelectedVault() {
   if (!activeSharedVault.value || busy.value) return
   busy.value = true
+  membersError.value = ''
   try {
     await auth.switchVault(activeSharedVault.value.id, locale.value)
     if (sync.pendingChoice) {
       void router.push('/impostazioni/sincronizzazione')
+    } else if (!sync.enabled && sync.available && !auth.hasMasterKey) {
+      ui.toast(t('vaults.unlockRequiredForSync'))
     }
+  } catch (e) {
+    membersError.value = t(`sync.problem.${sync.problemOf(e)}`)
   } finally {
     busy.value = false
   }
@@ -307,15 +315,27 @@ async function handleOpenSelectedVault() {
     <!-- Sblocco chiavi di condivisione dopo reload (Master Password solo in RAM) -->
     <form
       v-if="!auth.hasMasterKey"
+      method="post"
       class="space-y-2 rounded-lg border border-caution-line bg-caution-soft px-3 py-2.5 text-xs"
       @submit.prevent="handleUnlockMasterKey"
     >
+      <input
+        type="text"
+        name="username"
+        autocomplete="username"
+        :value="auth.accountUser?.username ?? ''"
+        readonly
+        class="sr-only"
+        tabindex="-1"
+        aria-hidden="true"
+      />
       <p class="font-semibold text-caution-strong">{{ t('vaults.unlockTitle') }}</p>
       <p class="text-caution-strong">{{ t('vaults.unlockHint') }}</p>
       <div class="flex flex-wrap items-end gap-2">
         <div class="relative min-w-44 flex-1">
           <input
             v-model="unlockPassword"
+            name="password"
             :type="showUnlockPass ? 'text' : 'password'"
             autocomplete="current-password"
             class="field bg-surface pr-10"

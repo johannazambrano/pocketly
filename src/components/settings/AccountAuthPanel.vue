@@ -13,6 +13,7 @@ import {
   normalizeUsername,
 } from '@/services/authCrypto'
 import type { AuthSessionPayload } from '@/services/auth/api'
+import { HttpUnreachableError } from '@/services/http'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useSyncStore } from '@/stores/sync'
@@ -23,8 +24,6 @@ export interface PendingAccountRecovery {
   username: string
   recoveryKey: string
   vaultId: string
-  vaultDek: CryptoKey
-  keyVersion: number
 }
 
 type AuthModeTab = 'login' | 'register' | 'recover'
@@ -149,22 +148,15 @@ async function detachLegacyIfNeeded() {
   await sync.disconnect()
 }
 
-async function activatePersonalVault(
-  session: AuthSessionPayload,
-  vaultDeks: Map<string, CryptoKey>,
-  toastMessage: string,
-) {
+async function activatePersonalVault(session: AuthSessionPayload, toastMessage: string) {
   const personal = session.vaults.find((v) => v.kind === 'personal') ?? session.vaults[0]
   if (!personal) return
-  const dek = vaultDeks.get(personal.id)
-  if (!dek) return
   await detachLegacyIfNeeded()
   await auth.switchVault(personal.id, locale.value)
-  if (!sync.enabled && !sync.pendingChoice) {
-    const outcome = await sync.connectAccountVault(personal.id, dek, personal.keyVersion)
-    if (outcome === 'done') ui.toast(toastMessage)
-  } else if (sync.enabled) {
+  if (sync.enabled) {
     ui.toast(toastMessage)
+  } else if (!sync.pendingChoice) {
+    throw new HttpUnreachableError('sync unavailable')
   }
 }
 
@@ -173,14 +165,14 @@ async function handleLogin() {
   busy.value = true
   formError.value = ''
   try {
-    const { session, vaultDeks } = await auth.loginAccount({
+    const { session } = await auth.loginAccount({
       username: loginUsername.value,
       masterPassword: loginPassword.value,
     })
     loginPassword.value = ''
     showLoginPass.value = false
 
-    await activatePersonalVault(session, vaultDeks, t('account.login.successToast'))
+    await activatePersonalVault(session, t('account.login.successToast'))
     emit('connected')
   } catch (e) {
     formError.value = t(`account.errors.${mapAccountError(e)}`)
@@ -216,8 +208,6 @@ async function handleRegister() {
       username: res.session.user.username,
       recoveryKey: res.recoveryKey,
       vaultId: personal?.id ?? '',
-      vaultDek: res.personalVaultDek,
-      keyVersion: personal?.keyVersion ?? 1,
     })
   } catch (e) {
     formError.value = t(`account.errors.${mapAccountError(e)}`)
@@ -231,7 +221,7 @@ async function handleRecover() {
   busy.value = true
   formError.value = ''
   try {
-    const { session, vaultDeks } = await auth.recoverAccount({
+    const { session } = await auth.recoverAccount({
       username: recUsername.value,
       resetToken: recResetToken.value,
       recoveryKey: recRecoveryKey.value,
@@ -243,7 +233,7 @@ async function handleRecover() {
     recPasswordConfirm.value = ''
     showRecPass.value = false
 
-    await activatePersonalVault(session, vaultDeks, t('account.recover.successToast'))
+    await activatePersonalVault(session, t('account.recover.successToast'))
     emit('connected')
   } catch (e) {
     formError.value = t(`account.errors.${mapAccountError(e)}`)

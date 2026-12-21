@@ -21,10 +21,12 @@ import {
   isEncryptedLocalRecord,
   isEncryptedSyncConfigRecord,
   SYNC_CONFIG_KEY,
+  syncConfigKey,
   type SyncConfigData,
 } from '@/services/localVault'
 import { createDefaultData } from '@/domain/defaults'
-import { HttpAuthError } from '@/services/http'
+import { HttpAuthError, HttpUnreachableError } from '@/services/http'
+import { createVaultSyncApi, getSyncServerInfo } from '@/services/sync/api'
 import { AUTH_LOCAL_CONFIG_KEY, AUTH_VAULTS_META_KEY, isSafeAppPath, MasterKeyLockedError, useAuthStore } from './auth'
 import { useBackupStore } from './backup'
 import { useFinanceStore } from './finance'
@@ -1131,7 +1133,7 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     // Popola i due vault in stato autenticato e migra Personale sotto finance-data:v-pers
     auth.accountUser = fakeSession.user
     auth.accountVaults = fakeSession.vaults
-    await auth.adoptVaultContext('v-pers')
+    await auth.switchVault('v-pers', 'it')
     expect(idbStore.get(ACTIVE_VAULT_ID_KEY)).toBe('v-pers')
     expect((idbStore.get(AUTH_VAULTS_META_KEY) as unknown[]).length).toBe(2)
 
@@ -1200,5 +1202,221 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     await reloadedAuth.unlockMasterKey('Casa-Fiori-92!')
     expect(reloadedAuth.hasMasterKey).toBe(true)
     expect(reloadedAuth.getVaultDek('vault-personal-1')).not.toBeNull()
+  })
+
+  it('switchVault sullo stesso archivio rilancia syncNow se era in sessionExpired senza fare dispose', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const getInfoMock = vi.mocked(getSyncServerInfo)
+    const createApiMock = vi.mocked(createVaultSyncApi)
+    const prevInfoImpl = getInfoMock.getMockImplementation()
+    const prevApiImpl = createApiMock.getMockImplementation()
+    const pullMock = vi
+      .fn<() => Promise<{ changed: false }>>()
+      .mockRejectedValueOnce(new HttpAuthError())
+      .mockResolvedValueOnce({ changed: false })
+    const pushMock = vi.fn(async () => ({ saved: true as const, version: 1 }))
+
+    try {
+      getInfoMock.mockResolvedValue({ available: true, api: 2, authMode: 'accounts' })
+      createApiMock.mockReturnValue({ pull: pullMock, push: pushMock })
+
+      const auth = useAuthStore()
+      const finance = useFinanceStore()
+      const sync = useSyncStore()
+      const reg = await auth.registerAccount({
+        inviteCode: 'inv-1',
+        username: 'jonny',
+        masterPassword: 'Casa-Fiori-92!',
+        iterations: FAST_ITERATIONS,
+      })
+      const personalId = reg.session.vaults[0]!.id
+      idbStore.set(syncConfigKey(personalId), {
+        mode: 'account',
+        vaultId: personalId,
+        keyVersion: 1,
+        vaultDek: reg.personalVaultDek,
+        state: { version: 1, base: createDefaultData('it'), lastSyncedAt: '2026-12-01T00:00:00.000Z' },
+      })
+
+      await auth.switchVault(personalId, 'it')
+      expect(sync.enabled).toBe(true)
+      expect(sync.status).toBe('error')
+      expect(sync.problem).toBe('sessionExpired')
+
+      const disposeSpy = vi.spyOn(finance, 'dispose')
+      await auth.switchVault(personalId, 'it')
+      expect(disposeSpy).not.toHaveBeenCalled()
+      expect(sync.status).toBe('synced')
+      expect(sync.problem).toBeNull()
+    } finally {
+      if (prevInfoImpl) getInfoMock.mockImplementation(prevInfoImpl)
+      else getInfoMock.mockReset().mockResolvedValue({ available: false, api: 0, authMode: 'legacy' })
+      if (prevApiImpl) createApiMock.mockImplementation(prevApiImpl)
+      else {
+        createApiMock.mockReset().mockImplementation(() => ({
+          pull: vi.fn(async () => ({ changed: false as const })),
+          push: vi.fn(async () => ({ saved: true, version: 1 })),
+        }))
+      }
+    }
+  })
+
+  it('startUnlockedSession non ripete refreshSession se accountSessionExpired è già true dopo sync.init', async () => {
+    let refreshCalls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url === '/api/auth/refresh') {
+          refreshCalls++
+          return new Response(JSON.stringify({ error: 'unauthorized' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        throw new Error(`unexpected ${url}`)
+      }),
+    )
+
+    const getInfoMock = vi.mocked(getSyncServerInfo)
+    const createApiMock = vi.mocked(createVaultSyncApi)
+    const prevInfoImpl = getInfoMock.getMockImplementation()
+    const prevApiImpl = createApiMock.getMockImplementation()
+
+    try {
+      getInfoMock.mockResolvedValue({ available: true, api: 2, authMode: 'accounts' })
+      const auth = useAuthStore()
+      createApiMock.mockReturnValue({
+        pull: async () => {
+          await auth.refreshSession()
+          throw new HttpAuthError()
+        },
+        push: async () => ({ saved: true as const, version: 1 }),
+      })
+
+      const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+      idbStore.set(ACTIVE_VAULT_ID_KEY, 'v-pers')
+      idbStore.set(AUTH_VAULTS_META_KEY, [{ id: 'v-pers', kind: 'personal', name: 'Personale', keyVersion: 1, role: 'owner' }])
+      idbStore.set(syncConfigKey('v-pers'), {
+        mode: 'account',
+        vaultId: 'v-pers',
+        keyVersion: 1,
+        vaultDek: key,
+        state: { version: 1, base: createDefaultData('it'), lastSyncedAt: '2026-12-01T00:00:00.000Z' },
+      })
+
+      await auth.init()
+      await auth.startUnlockedSession('it')
+      expect(auth.accountSessionExpired).toBe(true)
+      expect(refreshCalls).toBe(1)
+    } finally {
+      if (prevInfoImpl) getInfoMock.mockImplementation(prevInfoImpl)
+      else getInfoMock.mockReset().mockResolvedValue({ available: false, api: 0, authMode: 'legacy' })
+      if (prevApiImpl) createApiMock.mockImplementation(prevApiImpl)
+      else {
+        createApiMock.mockReset().mockImplementation(() => ({
+          pull: vi.fn(async () => ({ changed: false as const })),
+          push: vi.fn(async () => ({ saved: true, version: 1 })),
+        }))
+      }
+    }
+  })
+
+  it('unlockMasterKey ricollega best-effort il vault attivo online e riesce comunque offline', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const getInfoMock = vi.mocked(getSyncServerInfo)
+    const createApiMock = vi.mocked(createVaultSyncApi)
+    const prevInfoImpl = getInfoMock.getMockImplementation()
+    const prevApiImpl = createApiMock.getMockImplementation()
+    const pullMock = vi.fn<() => Promise<{ changed: true; version: number; payload: null }>>()
+    const pushMock = vi.fn(async () => ({ saved: true as const, version: 1 }))
+
+    try {
+      getInfoMock.mockResolvedValue({ available: true, api: 2, authMode: 'accounts' })
+      createApiMock.mockReturnValue({ pull: pullMock, push: pushMock })
+
+      const initialAuth = useAuthStore()
+      const reg = await initialAuth.registerAccount({
+        inviteCode: 'inv-1',
+        username: 'jonny',
+        masterPassword: 'Casa-Fiori-92!',
+        iterations: FAST_ITERATIONS,
+      })
+      const personalId = reg.session.vaults[0]!.id
+
+      // Caso 1: rete non raggiungibile durante il reconnect -> sblocco locale riesce comunque
+      setActivePinia(createPinia())
+      const offlineAuth = useAuthStore()
+      const offlineFinance = useFinanceStore()
+      const offlineSync = useSyncStore()
+      await offlineAuth.refreshSession()
+      await offlineFinance.init('it', personalId)
+      await offlineSync.init(personalId)
+      expect(offlineSync.available).toBe(true)
+      expect(offlineSync.enabled).toBe(false)
+
+      pullMock.mockRejectedValueOnce(new HttpUnreachableError('offline'))
+      await offlineAuth.unlockMasterKey('Casa-Fiori-92!')
+      expect(offlineAuth.hasMasterKey).toBe(true)
+      expect(offlineSync.enabled).toBe(false)
+
+      // Caso 2: rete disponibile -> sblocco ricollega e sincronizza il vault attivo
+      setActivePinia(createPinia())
+      const onlineAuth = useAuthStore()
+      const onlineFinance = useFinanceStore()
+      const onlineSync = useSyncStore()
+      await onlineAuth.refreshSession()
+      await onlineFinance.init('it', personalId)
+      await onlineSync.init(personalId)
+
+      pullMock.mockResolvedValueOnce({ changed: true, version: 0, payload: null })
+      await onlineAuth.unlockMasterKey('Casa-Fiori-92!')
+      expect(onlineAuth.hasMasterKey).toBe(true)
+      expect(onlineSync.enabled).toBe(true)
+      expect(onlineSync.activeVaultId).toBe(personalId)
+    } finally {
+      if (prevInfoImpl) getInfoMock.mockImplementation(prevInfoImpl)
+      else getInfoMock.mockReset().mockResolvedValue({ available: false, api: 0, authMode: 'legacy' })
+      if (prevApiImpl) createApiMock.mockImplementation(prevApiImpl)
+      else {
+        createApiMock.mockReset().mockImplementation(() => ({
+          pull: vi.fn(async () => ({ changed: false as const })),
+          push: vi.fn(async () => ({ saved: true, version: 1 })),
+        }))
+      }
+    }
+  })
+
+  it('leaveAccountSession preserva sync-config:<vaultId>, cancella metadati account e torna al vault locale', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const auth = useAuthStore()
+    const finance = useFinanceStore()
+    const reg = await auth.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    const personalId = reg.session.vaults[0]!.id
+    idbStore.set(syncConfigKey(personalId), {
+      mode: 'account',
+      vaultId: personalId,
+      keyVersion: 1,
+      vaultDek: reg.personalVaultDek,
+      state: { version: 1, base: createDefaultData('it'), lastSyncedAt: '2026-12-01T00:00:00.000Z' },
+    })
+    await auth.switchVault(personalId, 'it')
+    expect(finance.activeVaultId).toBe(personalId)
+    expect(idbStore.has(ACTIVE_VAULT_ID_KEY)).toBe(true)
+
+    await auth.leaveAccountSession('it')
+    expect(auth.isAuthenticated).toBe(false)
+    expect(finance.activeVaultId).toBeNull()
+    expect(idbStore.has(ACTIVE_VAULT_ID_KEY)).toBe(false)
+    expect(idbStore.has(AUTH_VAULTS_META_KEY)).toBe(false)
+    expect(idbStore.has(syncConfigKey(personalId))).toBe(true)
   })
 })

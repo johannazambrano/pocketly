@@ -25,7 +25,7 @@ import { movementFor, savingsSummary, sortSavingsGoals, withSavedAmounts } from 
 import { createDefaultData, createEmptyData } from '@/domain/defaults'
 import { countTagUsage, sortTagsByName, type TagKind } from '@/domain/tags'
 import { LOCALES, i18n } from '@/i18n'
-import { deviceDataStore, migrateDefaultDataToVault, setActiveStorageVault, type DataStore } from '@/services/storage'
+import { deviceDataStore, setActiveStorageVault, type DataStore } from '@/services/storage'
 import { harmonizedColors, pickUniqueColor, randomUniqueColor } from '@/utils/colors'
 import { addDays, lastDayOfMonth, parseIsoDate, todayIso, yearOf } from '@/utils/dates'
 import { newId } from '@/utils/id'
@@ -130,17 +130,6 @@ export const useFinanceStore = defineStore('finance', () => {
     stopSaveWatch = watch(data, scheduleSave, { deep: true })
     document.addEventListener('visibilitychange', onVisibilityChange)
     ready.value = true
-  }
-
-  /** Sposta la persistenza corrente su `finance-data:<vaultId>` migrando i dati di default se presenti. */
-  async function adoptVault(vaultId: string): Promise<void> {
-    const cleanVaultId = vaultId.trim() || null
-    if (!cleanVaultId || activeVaultId.value === cleanVaultId) return
-    if (saveTimer) await flush()
-    await migrateDefaultDataToVault(cleanVaultId)
-    activeVaultId.value = cleanVaultId
-    setActiveStorageVault(cleanVaultId)
-    await flush()
   }
 
   /**
@@ -603,7 +592,6 @@ export const useFinanceStore = defineStore('finance', () => {
     oneTimeFiltered,
     incomesFiltered,
     init,
-    adoptVault,
     dispose,
     resetForLock,
     flush,

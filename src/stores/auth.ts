@@ -395,7 +395,7 @@ export const useAuthStore = defineStore('auth', () => {
     await finance.init(locale, bootVaultId)
     if (finance.loadError) return
     await Promise.all([backup.init(bootVaultId), sync.init(bootVaultId), notifications.init(bootVaultId)])
-    if (accountVaults.value.length > 0 && !isAuthenticated.value) {
+    if (accountVaults.value.length > 0 && !isAuthenticated.value && !accountSessionExpired.value && sync.available !== false) {
       void refreshSession()
     }
   }
@@ -407,6 +407,12 @@ export const useAuthStore = defineStore('auth', () => {
     const target = accountVaults.value.find((v) => v.id === targetVaultId)
     if (!target) return
     if (activeVaultId.value === targetVaultId && finance.ready && finance.activeVaultId === targetVaultId) {
+      const dek = vaultDeks.get(targetVaultId)
+      if (!sync.enabled && sync.available && dek) {
+        await sync.connectAccountVault(targetVaultId, dek, target.keyVersion)
+      } else if (sync.enabled && (sync.problem !== null || sync.status !== 'synced')) {
+        await sync.syncNow()
+      }
       return
     }
     sync.pauseForLock()
@@ -431,13 +437,37 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function adoptVaultContext(vaultId: string): Promise<void> {
-    const cleanId = vaultId.trim()
-    if (!cleanId) return
-    activeVaultId.value = cleanId
-    await persistVaultMeta(accountVaults.value, cleanId)
-    sync.adoptVault(cleanId)
-    await Promise.all([finance.adoptVault(cleanId), backup.adoptVault(cleanId)])
+  /**
+   * Chiude la sessione account corrente e riporta l'app sull'archivio locale (`null`),
+   * preservando `sync-config:<vaultId>` in IndexedDB per il merge a 3 vie al rientro.
+   */
+  async function leaveAccountSession(
+    locale: string = i18n.global.locale.value,
+    options?: { callLogoutApi?: boolean },
+  ): Promise<void> {
+    if (options?.callLogoutApi !== false) {
+      try {
+        await notifications.leaveServer()
+      } catch {
+        // Best-effort se la sessione è già scaduta o offline.
+      }
+    }
+    sync.pauseForLock()
+    await sync.waitForIdle()
+    if (options?.callLogoutApi !== false) {
+      await logoutAccount()
+    } else {
+      clearAccountState()
+    }
+    if (finance.activeVaultId !== null) {
+      notifications.cleanup()
+      backup.cleanup()
+      await finance.dispose()
+      await finance.init(locale, null)
+      if (!finance.loadError) {
+        await Promise.all([backup.init(null), sync.init(null), notifications.init(null)])
+      }
+    }
   }
 
   async function loadConfig(): Promise<void> {
@@ -1146,6 +1176,20 @@ export const useAuthStore = defineStore('auth', () => {
     privBytes.fill(0)
     setMasterEncKey(derived.masterEncKey)
     await unlockVaultDeksFromList(accountVaults.value, user, derived.masterEncKey, { ignoreFailures: true })
+    const currentId = activeVaultId.value
+    const currentVault = currentId ? accountVaults.value.find((v) => v.id === currentId) : null
+    const currentDek = currentId ? vaultDeks.get(currentId) : null
+    if (currentVault && currentDek && finance.ready && finance.activeVaultId === currentVault.id) {
+      try {
+        if (!sync.enabled && sync.available) {
+          await sync.connectAccountVault(currentVault.id, currentDek, currentVault.keyVersion)
+        } else if (sync.enabled && sync.status === 'error') {
+          await sync.syncNow()
+        }
+      } catch {
+        // Non blocca lo sblocco locale offline se la rete non risponde.
+      }
+    }
   }
 
   function getVaultDek(vaultId: string): CryptoKey | null {
@@ -1388,7 +1432,7 @@ export const useAuthStore = defineStore('auth', () => {
     getVaultDek,
     setActiveVault,
     switchVault,
-    adoptVaultContext,
+    leaveAccountSession,
     listSessions,
     revokeSession,
     listInvites,

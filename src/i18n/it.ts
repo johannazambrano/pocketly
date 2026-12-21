@@ -1073,6 +1073,7 @@ export default {
     unlockPlaceholder: 'Master Password dell’account',
     unlockButton: 'Sblocca',
     unlockSuccessToast: 'Chiavi di condivisione sbloccate per questa sessione.',
+    unlockRequiredForSync: 'Sblocca le chiavi con la Master Password per sincronizzare questo archivio.',
     refreshInvites: 'Controlla inviti',
     invitedBy: 'Invitato da {user}',
     acceptInvite: 'Accetta',

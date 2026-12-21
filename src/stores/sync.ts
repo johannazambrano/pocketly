@@ -395,13 +395,6 @@ export const useSyncStore = defineStore('sync', () => {
     startTriggers()
   }
 
-  /** Adotta uno specifico `vaultId` come scope attivo senza ricaricare da capo lo store. */
-  function adoptVault(vaultId: string) {
-    const cleanId = vaultId.trim()
-    if (!cleanId) return
-    scopedVaultId.value = cleanId
-  }
-
   /**
    * Collega questo dispositivo (modalità legacy con `serverKey` + password).
    * Restituisce `choose` se ci sono dati da tutte e due le parti.
@@ -496,6 +489,8 @@ export const useSyncStore = defineStore('sync', () => {
     scopeEpoch++
     stopTriggers()
     again = false
+    config.value = null
+    await waitForIdle()
     await saveConfig(null)
     status.value = 'idle'
     problem.value = null
@@ -514,7 +509,6 @@ export const useSyncStore = defineStore('sync', () => {
     pendingChoice,
     serverKey: computed(() => (config.value && !isAccountSyncConfig(config.value) ? config.value.serverKey : '')),
     init,
-    adoptVault,
     pauseForLock,
     waitForIdle,
     syncNow,

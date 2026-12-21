@@ -1075,6 +1075,7 @@ const en: typeof it = {
     unlockPlaceholder: 'Account Master Password',
     unlockButton: 'Unlock',
     unlockSuccessToast: 'Sharing keys unlocked for this session.',
+    unlockRequiredForSync: 'Unlock keys with your Master Password to sync this vault.',
     refreshInvites: 'Check invites',
     invitedBy: 'Invited by {user}',
     acceptInvite: 'Accept',

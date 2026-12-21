@@ -12,8 +12,6 @@ import { useFormat } from '@/i18n'
 import type { CreatedInvite, DeviceSessionInfo, InviteInfo, PasswordResetTokenInfo } from '@/services/auth/api'
 import { evaluateMasterPasswordStrength, MIN_MASTER_PASSWORD_LENGTH, normalizeUsername } from '@/services/authCrypto'
 import { useAuthStore } from '@/stores/auth'
-import { useBackupStore } from '@/stores/backup'
-import { useFinanceStore } from '@/stores/finance'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useSyncStore } from '@/stores/sync'
 import { useUiStore } from '@/stores/ui'
@@ -22,8 +20,6 @@ import VaultSharingSection from './VaultSharingSection.vue'
 
 const { t, locale } = useFormat()
 const auth = useAuthStore()
-const backup = useBackupStore()
-const finance = useFinanceStore()
 const sync = useSyncStore()
 const notifications = useNotificationsStore()
 const ui = useUiStore()
@@ -149,19 +145,7 @@ async function handleLogout() {
   if (!ok) return
   busy.value = true
   try {
-    await notifications.leaveServer()
-    sync.pauseForLock()
-    await sync.waitForIdle()
-    await auth.logoutAccount()
-    if (finance.activeVaultId !== null) {
-      notifications.cleanup()
-      backup.cleanup()
-      await finance.dispose()
-      await finance.init(locale.value, null)
-      if (!finance.loadError) {
-        await Promise.all([backup.init(null), sync.init(null), notifications.init(null)])
-      }
-    }
+    await auth.leaveAccountSession(locale.value)
     clearSecrets()
     sessions.value = []
     invites.value = []
@@ -206,11 +190,20 @@ async function handleRevokeSession(session: DeviceSessionInfo) {
   busy.value = true
   sessionsError.value = ''
   try {
+    if (session.current) {
+      try {
+        await notifications.leaveServer()
+      } catch {
+        // Best-effort finché la sessione è ancora valida.
+      }
+    }
     await auth.revokeSession(session.id)
     ui.toast(t('account.manage.deviceRevokedToast'))
     if (session.current) {
-      await sync.disconnect()
+      await auth.leaveAccountSession(locale.value, { callLogoutApi: false })
+      clearSecrets()
       sessions.value = []
+      invites.value = []
     } else {
       await loadSessions()
     }

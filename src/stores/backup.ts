@@ -81,13 +81,6 @@ export const useBackupStore = defineStore('backup', () => {
     return initPromise
   }
 
-  async function adoptVault(vaultId: string): Promise<void> {
-    const cleanId = vaultId.trim() || null
-    if (!cleanId || activeVaultId === cleanId) return
-    activeVaultId = cleanId
-    if (meta.value) await persist()
-  }
-
   function cleanup(): void {
     clearTimeout(hashTimer)
     hashTimer = undefined
@@ -131,5 +124,5 @@ export const useBackupStore = defineStore('backup', () => {
   /** Giorni di "ritardo" mostrati nel promemoria: dall'ultimo backup oppure, se non c'è mai stato, dall'inizio. */
   const daysOverdue = computed(() => (meta.value ? daysSince(meta.value.lastBackupAt ?? meta.value.startedAt, now.value) : 0))
 
-  return { init, adoptVault, cleanup, markBackedUp, snooze, lastBackupAt, daysSinceBackup, unsaved, reminderDue, daysOverdue }
+  return { init, cleanup, markBackedUp, snooze, lastBackupAt, daysSinceBackup, unsaved, reminderDue, daysOverdue }
 })

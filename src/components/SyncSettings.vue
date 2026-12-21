@@ -6,7 +6,6 @@ import AccountAuthPanel, { type PendingAccountRecovery } from '@/components/sett
 import AccountRecoveryKeyModal from '@/components/settings/AccountRecoveryKeyModal.vue'
 import { useFormat } from '@/i18n'
 import { useAuthStore } from '@/stores/auth'
-import { useBackupStore } from '@/stores/backup'
 import { useFinanceStore } from '@/stores/finance'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useSyncStore } from '@/stores/sync'
@@ -14,7 +13,6 @@ import { useUiStore } from '@/stores/ui'
 import type { FinanceData } from '@/types/models'
 
 const auth = useAuthStore()
-const backup = useBackupStore()
 const sync = useSyncStore()
 const finance = useFinanceStore()
 const notifications = useNotificationsStore()
@@ -69,15 +67,14 @@ async function finishRecoveryModal() {
       await sync.disconnect()
     }
     await auth.switchVault(pending.vaultId, locale.value)
-    if (!sync.enabled && !sync.pendingChoice) {
-      const outcome = await sync.connectAccountVault(pending.vaultId, pending.vaultDek, pending.keyVersion)
-      if (outcome === 'done') {
-        ui.toast(t('account.register.successToast'))
-      }
-    } else if (sync.enabled) {
+    if (sync.enabled) {
       ui.toast(t('account.register.successToast'))
+      onConnected()
+    } else if (sync.pendingChoice) {
+      onConnected()
+    } else {
+      formProblem.value = t('sync.problem.offline')
     }
-    onConnected()
   } catch (e) {
     formProblem.value = t(`sync.problem.${sync.problemOf(e)}`)
   } finally {
@@ -106,21 +103,17 @@ async function disconnect() {
     confirmLabel: t('sync.disconnectButton'),
   })
   if (!ok) return
-  // Prima di scollegare, si tolgono dal server iscrizione e promemoria di questo dispositivo.
-  await notifications.leaveServer()
+  if (sync.isAccountMode || auth.isAuthenticated) {
+    await auth.leaveAccountSession(locale.value)
+    return
+  }
+  // Modalità legacy: prima di scollegare si tolgono dal server iscrizione e promemoria di questo dispositivo.
+  try {
+    await notifications.leaveServer()
+  } catch {
+    // Best-effort se offline o endpoint già dismesso.
+  }
   await sync.disconnect()
-  if (auth.isAuthenticated) {
-    await auth.logoutAccount()
-  }
-  if (finance.activeVaultId !== null) {
-    notifications.cleanup()
-    backup.cleanup()
-    await finance.dispose()
-    await finance.init(locale.value, null)
-    if (!finance.loadError) {
-      await Promise.all([backup.init(null), sync.init(null), notifications.init(null)])
-    }
-  }
 }
 
 const entries = (d: FinanceData) =>
