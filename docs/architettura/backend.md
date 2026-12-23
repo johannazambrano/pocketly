@@ -8,7 +8,7 @@ source-files:
   - server/test_main.py
   - server/test_db.py
   - server/test_auth.py
-verified: 2026-12-02
+verified: 2026-12-23
 ---
 
 # Architettura Backend

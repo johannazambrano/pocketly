@@ -17,7 +17,7 @@ source-files:
   - src/components/settings/AccountAuthPanel.vue
   - src/components/settings/AccountManageSection.vue
   - src/components/settings/VaultSharingSection.vue
-verified: 2026-12-03
+verified: 2026-12-23
 ---
 
 # Guida: Configurazione e Collaudo di Sync, Account e Notifiche
@@ -68,7 +68,7 @@ Vite instrada automaticamente le richieste `/api/*` verso `http://127.0.0.1:8787
    - Genera un nuovo invito utente (ruolo `Membro`) dal pannello *Amministrazione server* in [AccountManageSection.vue](../../src/components/settings/AccountManageSection.vue), e registra il secondo account su un altro profilo/finestra anonima.
    - In [VaultSharingSection.vue](../../src/components/settings/VaultSharingSection.vue) crea un **archivio condiviso** (es. *Casa*), inserisci lo username del collaboratore, clicca **Verifica chiave** per controllare insieme il **Safety Fingerprint** (`XXXX-XXXX-XXXX-XXXX`) e invia l'invito.
    - Dal secondo account controlla ed **accetta** l'invito ricevuto; quando un utente partecipa a **≥ 2 archivi**, compare il selettore compatto in [AppHeader.vue](../../src/components/AppHeader.vue) per passare tra archivi con dati, sync e notifiche completamente separati.
-   - Rimuovendo un collaboratore, il proprietario ruota la chiave dell'archivio (`key_version + 1`): l'utente rimosso perde immediatamente accesso (`403`) e non può decifrare gli snapshot successivi.
+   - Rimuovendo un collaboratore, il proprietario ruota la chiave dell'archivio (`key_version + 1`): l'utente rimosso perde immediatamente accesso (`403`) e non può decifrare gli snapshot successivi. I dati sul server vengono ricifrati nella stessa operazione; gli altri membri, se la pagina è stata ricaricata, reinseriscono la Master Password. Su un dispositivo che non ha mai verificato le impronte di chi resta, l'app chiede di confermarle.
 
 ---
 

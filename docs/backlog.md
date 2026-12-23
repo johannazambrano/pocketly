@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-12-03
+verified: 2026-12-23
 ---
 
 # Backlog di Pocketly
@@ -37,7 +37,7 @@ collegamento, senza ripeterne il testo.
 | PKT-22 | Sezione Patrimonio: monitoraggio e analisi del patrimonio | da fare | media | libero |
 | PKT-23 | Nascondere gli importi con un tocco | idea da decidere | bassa | libero |
 | PKT-24 | Scegliere cosa mostrare nella Dashboard | idea da decidere | bassa | libero |
-| PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | in corso | media | Jonny |
+| PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.1 | [Fase A] Primitive crittografiche client e cifratura IndexedDB at-rest | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.2 | [Fase A] Store blocco locale, auto-lock, `LockScreen` e privacy screen | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.3 | [Fase A] Impostazioni Sicurezza (`/impostazioni/sicurezza`) e notifiche discrete | fatto nel ramo, da unire | media | Jonny |
@@ -47,7 +47,7 @@ collegamento, senza ripeterne il testo.
 | PKT-25.7 | [Fase B1] UI Account, registrazione 2-step, gestione dispositivi/admin e deploy Proxmox | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.8 | [Fase B2] Crittografia condivisione ECDH P-256, Safety Fingerprint e API membri/inviti | fatto nel ramo, da unire | media | Jonny |
 | PKT-25.9 | [Fase B2] Storage IndexedDB multi-vault, selettore archivio e UI condivisione famiglia | fatto nel ramo, da unire | media | Jonny |
-| PKT-25.10 | Correzioni dalla review di PKT-25 prima del merge in `develop` | in corso | alta | Jonny |
+| PKT-25.10 | Correzioni dalla review di PKT-25 prima del merge in `develop` | fatto nel ramo, da unire | alta | Jonny |
 | PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto | — | Jonny |
 | PKT-27 | Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15) | in corso | media | Johanna |
 | PKT-28 | Interazione nativa PWA, long press e animazioni OS-adattive | da fare | media | libero |
@@ -602,11 +602,12 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-12-21 applicati fix post-review su `e9d1e98`: ripristinato re-sync su early-return di `switchVault` (regressione `sessionExpired` senza doppia sync), unificata uscita account in `auth.leaveAccountSession` preservando `sync-config:<vaultId>` (incluso `disconnect()` con `waitForIdle()` e reset contesto su revoca sessione corrente), aggiunto reconnect best-effort post-reload in `unlockMasterKey`, guardia `!accountSessionExpired && sync.available !== false` al boot, contratto password manager nello sblocco di `VaultSharingSection.vue`, gestione errori `sync.problemOf` e avviso chiave bloccata su `switchVault` in UI (`AppHeader.vue`, `VaultSharingSection.vue`), rimosso codice morto `adoptVaultContext`/`adoptVault` da `auth`/`sync`/`finance`/`backup`, aggiunti test di regressione e allineata la documentazione (`mappa-codice.md`, `dati-e-sincronizzazione.md`, `autenticazione.md`).
 
 #### PKT-25.10 — Correzioni dalla review di PKT-25
-- **Stato:** in corso · **Priorità:** alta · **Chi:** Jonny
+- **Stato:** fatto nel ramo, da unire · **Priorità:** alta · **Chi:** Jonny
 - **Perché:** la review del ramo ha trovato difetti che fanno perdere dati, impediscono il recupero dell'account o indeboliscono la cifratura (registrazione interrotta, Recovery Key con archivi condivisi, rotazione della chiave, DEK fuori dal blocco locale, Safety Fingerprint, limite per username, notifiche discrete, messaggi di errore, refresh tra schede, metodi HTTP) e due verifiche che falliscono su Node 20.
 - **Fatto quando:** ogni difetto ha un test che lo riproduce ed è corretto; `test`, `typecheck`, `test:server`, `build` e `docs:check` verdi su Node 20; documentazione allineata; provato il passaggio dai formati di `main`.
 - **Storia:**
   - 2026-12-23 aperta dopo la review di `05f8f44`; presa in carico (Jonny).
+  - 2026-12-23 corretti tutti i punti (`5750b6a`…): migrazione dei dati alla registrazione interrotta, busta «self» per la Recovery Key, rotazione atomica con dati ricifrati, riallineamento della sync dopo la rotazione, DEK dentro il blocco locale, impronte verificate, soglia per username, preferenze di notifica per dispositivo, codici d'errore, refresh tra schede, metodi HTTP, verifiche su Node 20. Provato il passaggio dai file del server di `main` e il ritorno indietro; procedura in [rilascio-account.md](runbooks/rilascio-account.md). Restano la prova manuale a due profili ([test-utente.md](guide/test-utente.md)) e quella su dispositivi fisici.
 
 ### PKT-26 — Blocco scroll e viewport delle modali su iPhone
 - **Stato:** fatto · **Priorità:** — · **Chi:** Jonny

@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-12-03
+verified: 2026-12-23
 ---
 
 # Indice della Documentazione di Pocketly
@@ -34,6 +34,7 @@ Benvenuto nella documentazione di **Pocketly**. Questo indice è strutturato per
 | Voglio eseguire i **test manuali utente (UAT)** prima di un rilascio | [Guida: Test Utente (UAT)](guide/test-utente.md) |
 | Voglio vedere **cosa c'è da fare** o prendere in carico un task | [Backlog del Progetto](backlog.md) |
 | Voglio verificare i **limiti o bug noti** dell'applicazione | [Stato e Difetti Noti](known-issues.md) |
+| Voglio **rilasciare in produzione la modalità account** | [Runbook: rilascio account](runbooks/rilascio-account.md) |
 | Voglio configurare il **deploy su Proxmox LXC con Nginx** | [Deploy Proxmox](architettura/deploy.md) |
 | Voglio sapere cosa protegge l'app e cosa resta da fare sulla **sicurezza** | [Analisi di Sicurezza](architettura/sicurezza.md) |
 
@@ -72,6 +73,8 @@ docs/
 │   ├── sync-e-notifiche.md            <-- Setup e collaudo sync e Web Push
 │   ├── test-e-release.md              <-- Guida esecuzione test e build
 │   └── test-utente.md                 <-- Checklist test manuali utente (UAT) pre-rilascio
+├── runbooks/
+│   └── rilascio-account.md            <-- Aggiornamento di produzione a account e SQLite, con ritorno indietro
 └── archivio/
     ├── README.md                      <-- Indice documenti storici archiviati
     ├── PANORAMICA.md                  <-- Vecchia panoramica iniziale

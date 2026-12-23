@@ -17,7 +17,7 @@ source-files:
   - src/stores/finance.ts
   - src/stores/sync.ts
   - src/stores/backup.ts
-verified: 2026-12-21
+verified: 2026-12-23
 ---
 
 # Architettura Dati e Sincronizzazione

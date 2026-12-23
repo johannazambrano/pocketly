@@ -39,7 +39,7 @@ source-files:
   - deploy/proxmox/nginx/pocketly.conf
   - deploy/proxmox/pocketly-sync.service
   - vercel.json
-verified: 2026-12-21
+verified: 2026-12-23
 ---
 
 # Progetto e Piano Implementativo: Autenticazione (PKT-12)

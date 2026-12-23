@@ -11,7 +11,7 @@ source-files:
   - src/components/NotificationRulesEditor.vue
   - server/webpush.py
   - server/main.py
-verified: 2026-12-02
+verified: 2026-12-23
 ---
 
 # Sistema di Notifiche e Promemoria per le Spese Ricorrenti

@@ -58,7 +58,7 @@ source-files:
   - src/services/excelImport.ts
   - src/services/backup.ts
   - deploy/proxmox/update.sh
-verified: 2026-12-03
+verified: 2026-12-23
 ---
 
 # Guida: Piano di Test Utente (UAT)
@@ -98,6 +98,20 @@ Quando il rilascio alza il formato dati allo schema v3 (`CURRENT_SCHEMA_VERSION 
 
 - [ ] Esegui `update.sh` sul server Proxmox e verifica che l'app servita abbia la nuova versione in *Impostazioni → Aggiornamenti*.
 - [ ] **Aggiorna tutti i telefoni/PC collegati alla sync** (*Impostazioni → Verifica aggiornamenti*, o *Ricarica dal server* se la PWA resta sulla versione precedente): grazie al formato v3, un dispositivo non ancora aggiornato che legge i nuovi dati dal server si ferma con `NewerFormatError` (stato «da aggiornare») invece di sovrascrivere e cancellare i campi nuovi, ma non potrà sincronizzare finché non viene aggiornato.
+
+---
+
+### Checklist account e archivi condivisi (`PKT-25.10`)
+
+Due profili del browser: **A** proprietario, **B** membro.
+
+- [ ] Registra A con dati già presenti e ricarica **prima** di confermare la Recovery Key: i dati restano.
+- [ ] Con un archivio condiviso, recupera la password di A con la Recovery Key: l'archivio si riapre.
+- [ ] Rimuovi B e invita un terzo profilo C: C legge i dati.
+- [ ] Rimuovi un membro mentre un altro ha la pagina ricaricata: viene chiesta la Master Password e la sync riparte.
+- [ ] Attiva il blocco locale dopo un ricaricamento: è richiesta la Master Password; in IndexedDB `sync-config:*` non contiene chiavi in chiaro.
+- [ ] Notifiche discrete solo su B: sulla schermata di blocco di B non compaiono nome e importo.
+- [ ] Due schede offline che tornano online insieme: nessuna chiede di nuovo l'accesso.
 
 ---
 

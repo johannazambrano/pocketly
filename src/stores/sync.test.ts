@@ -291,4 +291,18 @@ describe('useSyncStore — cifratura sync-config at-rest e pauseForLock', () => 
     expect(idbStore.has(syncConfigKey('vault-race-1'))).toBe(false)
     expect(vaultPushSpy).not.toHaveBeenCalled()
   })
+
+
+  it('la configurazione scritta dalla versione in produzione (senza `mode`) resta collegata', async () => {
+    const cfg = await seedSyncConfig(null)
+    expect('mode' in (idbStore.get(SYNC_CONFIG_KEY) as object)).toBe(false)
+
+    const sync = useSyncStore()
+    await sync.init()
+
+    expect(sync.enabled).toBe(true)
+    expect(sync.isAccountMode).toBe(false)
+    expect(sync.serverKey).toBe(cfg.serverKey)
+    expect(sync.status).toBe('synced')
+  })
 })
