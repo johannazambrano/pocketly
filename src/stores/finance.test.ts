@@ -162,6 +162,23 @@ describe('categoria e metodo predefiniti di una voce nuova', () => {
     }
   })
 
+  it("un rapido con categoria e metodo eliminati ripiega sui primi dell'elenco", async () => {
+    const finance = useFinanceStore()
+    await finance.init('it')
+    finance.replaceAll({
+      ...finance.data,
+      categories: [...finance.data.categories].reverse(),
+      paymentMethods: [...finance.data.paymentMethods].reverse(),
+    })
+
+    const created = finance.triggerQuickExpense(
+      { id: 'q-1', name: 'Caffè', amount: 120, categoryId: 'eliminata', paymentMethodId: 'eliminato', notes: '' },
+      '2026-12-23',
+    )
+
+    expect(created).toMatchObject(finance.defaultTags())
+  })
+
   it('con elenchi vuoti restituisce stringhe vuote', () => {
     const finance = useFinanceStore()
     expect(finance.defaultTags()).toEqual({ categoryId: '', paymentMethodId: '' })

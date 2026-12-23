@@ -10,7 +10,7 @@ source-files:
   - src/domain/savings.ts
   - src/domain/search.ts
   - src/domain/tags.ts
-verified: 2026-11-23
+verified: 2026-12-23
 ---
 
 # Riferimento: Logica di Dominio
@@ -203,7 +203,7 @@ Questo modulo governa la pianificazione e l'accantonamento fondi verso traguardi
 
 ## 8. Categorie, metodi e tag (`tags.ts`)
 
-- `sortTagsByName(tags, locale)`: restituisce un elenco nuovo in ordine alfabetico secondo la lingua dell'app (`Intl.Collator` con `sensitivity: 'base'` e `numeric: true`): maiuscole e accenti non contano, «Carta 2» viene prima di «Carta 10», a parità di nome resta l'ordine di creazione. Lo store lo espone come `finance.sortedTags` (categorie, metodi e tag), usato da menu a tendina (`TagSelect`), scelta dei tag (`TagInput`), Impostazioni (`TagManager`), Budget e Previsioni. In `data` le voci restano nell'ordine di creazione: salvataggio, sincronizzazione e backup non cambiano, e i valori proposti di partenza (es. la prima categoria in un modulo nuovo) restano quelli di prima.
+- `sortTagsByName(tags, locale)`: restituisce un elenco nuovo in ordine alfabetico secondo la lingua dell'app (`Intl.Collator` con `sensitivity: 'base'` e `numeric: true`): maiuscole e accenti non contano, «Carta 2» viene prima di «Carta 10», a parità di nome resta l'ordine di creazione. Lo store lo espone come `finance.sortedTags` (categorie, metodi e tag), usato da menu a tendina (`TagSelect`), scelta dei tag (`TagInput`), Impostazioni (`TagManager`), Budget e Previsioni. In `data` le voci restano nell'ordine di creazione: salvataggio, sincronizzazione e backup non cambiano, mentre i valori proposti di partenza (categoria e metodo di una voce nuova, `finance.defaultTags`) sono i primi di questo elenco alfabetico.
 - `countTagUsage(data, kind)`: calcola in un solo passaggio una `Map<Id, number>` con il numero di voci che usano ciascuna categoria, metodo di pagamento o tag (per i tag ogni movimento conta al più una volta). Esposto dallo store come `finance.tagUsageCounts` (e letto da `finance.tagUsage`).
 - `filterAndSortTags(tags, usage, options)`: filtra per testo di ricerca (`normalizeTagSearch`, insensibile a maiuscole e accenti) e stato di utilizzo (`'all' | 'used' | 'unused'`) e ordina per nome (`'name'`) o per utilizzi decrescenti con spareggio alfabetico (`'usage'`).
 - `groupTagsByLetter(tags)`: raggruppa un elenco ordinato alfabeticamente per lettera iniziale normalizzata (`A`–`Z`, oppure `#` per numeri e simboli), usato da `TagManager` per evitare elenchi troppo lunghi.

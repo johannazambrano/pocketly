@@ -282,8 +282,9 @@ export const useFinanceStore = defineStore('finance', () => {
    */
   function triggerQuickExpense(preset: QuickExpense, date: IsoDate = today.value): OneTimeExpense | null {
     if (!preset.amount || preset.amount <= 0) return null
-    const categoryId = tag('categories', preset.categoryId)?.id ?? data.value.categories[0]?.id
-    const paymentMethodId = tag('paymentMethods', preset.paymentMethodId)?.id ?? data.value.paymentMethods[0]?.id
+    const defaults = defaultTags()
+    const categoryId = tag('categories', preset.categoryId)?.id ?? defaults.categoryId
+    const paymentMethodId = tag('paymentMethods', preset.paymentMethodId)?.id ?? defaults.paymentMethodId
     if (!categoryId || !paymentMethodId) return null
     const tagIds = (preset.tagIds ?? []).filter((id) => !!tag('tags', id))
     return saveOneTime({
