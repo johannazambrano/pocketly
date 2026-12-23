@@ -14,6 +14,7 @@ import TagInput from './TagInput.vue'
 import SubmitButton from './SubmitButton.vue'
 import FieldError from './FieldError.vue'
 import { useFormErrors } from '@/composables/useFormErrors'
+import { vAmountOnly } from '@/utils/amountField'
 
 /** `deletable`: modifica di una voce esistente da una pagina che sa eliminarla; mostra "Elimina" ed emette `delete`. */
 const props = defineProps<{
@@ -76,12 +77,13 @@ const frequentList = computed(() => {
 })
 
 function applyTemplate(tpl: FrequentTemplate) {
+  const defaults = finance.defaultTags()
   form.name = tpl.name
   form.amount = amountInput(tpl.amount)
   const catExists = finance.data.categories.some((c) => c.id === tpl.categoryId)
-  form.categoryId = catExists ? tpl.categoryId : (finance.data.categories[0]?.id ?? '')
+  form.categoryId = catExists ? tpl.categoryId : defaults.categoryId
   const payExists = finance.data.paymentMethods.some((p) => p.id === tpl.paymentMethodId)
-  form.paymentMethodId = payExists ? tpl.paymentMethodId : (finance.data.paymentMethods[0]?.id ?? '')
+  form.paymentMethodId = payExists ? tpl.paymentMethodId : defaults.paymentMethodId
   form.tagIds = tpl.tagIds ? tpl.tagIds.filter((id) => finance.data.tags.some((t) => t.id === id)) : []
   form.notes = tpl.notes ?? ''
   form.date = todayIso()
@@ -103,13 +105,13 @@ watch(
     fe.clear()
     saveAsQuick.value = false
     quickKeepAmount.value = true
-    const last = finance.lastUsedTags(props.kind === 'expense' ? 'oneTime' : 'income')
+    const defaultTags = finance.defaultTags()
     Object.assign(form, {
       name: i?.name ?? p?.name ?? '',
       amount: i ? amountInput(i.amount) : p?.amount ? amountInput(p.amount) : '',
       date: i?.date ?? todayIso(),
-      categoryId: i?.categoryId ?? usable('categories', p?.categoryId) ?? last.categoryId,
-      paymentMethodId: i?.paymentMethodId ?? usable('paymentMethods', p?.paymentMethodId) ?? last.paymentMethodId,
+      categoryId: i?.categoryId ?? usable('categories', p?.categoryId) ?? defaultTags.categoryId,
+      paymentMethodId: i?.paymentMethodId ?? usable('paymentMethods', p?.paymentMethodId) ?? defaultTags.paymentMethodId,
       notes: i && 'notes' in i ? i.notes : (p?.notes ?? ''),
       tagIds:
         i && 'tagIds' in i && Array.isArray(i.tagIds)
@@ -185,7 +187,7 @@ function submit() {
 
       <label class="block">
         <span class="field-label">{{ t('common.amount') }}</span>
-        <input v-model="form.amount" v-bind="fe.attrs('amount')" inputmode="decimal" autocomplete="off" class="field field-amount" placeholder="0,00" />
+        <input v-amount-only v-model="form.amount" v-bind="fe.attrs('amount')" inputmode="decimal" autocomplete="off" class="field field-amount" placeholder="0,00" />
         <FieldError :id="fe.errorId('amount')" :message="fe.errors.amount" />
       </label>
       <label class="block">

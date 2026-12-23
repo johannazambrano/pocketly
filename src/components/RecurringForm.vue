@@ -14,6 +14,7 @@ import NotificationRulesEditor from './NotificationRulesEditor.vue'
 import SubmitButton from './SubmitButton.vue'
 import FieldError from './FieldError.vue'
 import { useFormErrors } from '@/composables/useFormErrors'
+import { vAmountOnly } from '@/utils/amountField'
 
 /**
  * `occurrence` è l'addebito da cui si è aperta la modifica (una riga di "Prossimi addebiti" o del dettaglio), con la
@@ -115,7 +116,7 @@ watch(
     if (!open) return
     const i = props.item
     fe.clear()
-    const last = finance.lastUsedTags('recurring')
+    const defaults = finance.defaultTags()
     scope.value = fromCharge.value ? 'one' : 'from'
     const initialNotifications = i
       ? (i.notifications ? [...i.notifications] : [])
@@ -129,8 +130,8 @@ watch(
       // Di default la ricorrenza parte da gennaio dell'anno selezionato.
       startDate: (i && splitDate.value) || i?.startDate || toIsoDate(finance.selectedYear, 0, 1),
       endDate: i?.endDate ?? '',
-      categoryId: i?.categoryId ?? last.categoryId,
-      paymentMethodId: i?.paymentMethodId ?? last.paymentMethodId,
+      categoryId: i?.categoryId ?? defaults.categoryId,
+      paymentMethodId: i?.paymentMethodId ?? defaults.paymentMethodId,
       notifications: initialNotifications,
       chargeAmount: i ? amountInput(exception?.amount ?? i.amount) : '',
       chargeDate: exception?.movedTo ?? props.occurrence ?? '',
@@ -315,7 +316,7 @@ const chargeAmountLabel = computed(() => {
         <div class="grid grid-cols-2 gap-2">
           <label class="block">
             <span class="field-label">{{ t('recurring.chargeAmount') }}</span>
-            <input v-model="form.chargeAmount" v-bind="fe.attrs('chargeAmount')" inputmode="decimal" autocomplete="off" class="field" placeholder="0,00" />
+            <input v-amount-only v-model="form.chargeAmount" v-bind="fe.attrs('chargeAmount')" inputmode="decimal" autocomplete="off" class="field" placeholder="0,00" />
             <FieldError :id="fe.errorId('chargeAmount')" :message="fe.errors.chargeAmount" />
           </label>
           <label class="block">
@@ -331,7 +332,7 @@ const chargeAmountLabel = computed(() => {
         <div class="grid grid-cols-2 gap-2">
           <label class="block">
             <span class="field-label">{{ t('common.amount') }}</span>
-            <input v-model="form.amount" v-bind="fe.attrs('amount')" inputmode="decimal" autocomplete="off" class="field" placeholder="0,00" />
+            <input v-amount-only v-model="form.amount" v-bind="fe.attrs('amount')" inputmode="decimal" autocomplete="off" class="field" placeholder="0,00" />
             <FieldError :id="fe.errorId('amount')" :message="fe.errors.amount" />
           </label>
           <label class="block">

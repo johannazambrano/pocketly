@@ -10,6 +10,7 @@ import { useDirty } from '@/composables/useDirty'
 import SubmitButton from './SubmitButton.vue'
 import FieldError from './FieldError.vue'
 import { useFormErrors } from '@/composables/useFormErrors'
+import { vAmountOnly } from '@/utils/amountField'
 
 const props = defineProps<{ open: boolean; goal: SavedGoal | null }>()
 const emit = defineEmits<{ close: [] }>()
@@ -148,7 +149,7 @@ function submit() {
       <!-- Importo -->
       <label class="block">
         <span class="field-label">{{ t('common.amount') }}</span>
-        <input
+        <input v-amount-only
           v-model="form.amount"
           v-bind="fe.attrs('amount')"
           inputmode="decimal"

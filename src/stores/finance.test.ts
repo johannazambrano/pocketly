@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { set } from 'idb-keyval'
+import { i18n } from '@/i18n'
 import { useFinanceStore } from './finance'
 
 /** Un archivio finto al posto di IndexedDB: si vede cosa l'app legge e cosa scrive. */
@@ -165,5 +166,74 @@ describe('ciclo di vita: init una volta sola e dispose', () => {
     expect(doc.addEventListener).toHaveBeenCalledTimes(2)
     const savedTags = vi.mocked(set).mock.calls.map(([, value]) => ((value as { tags?: { name: string }[] }).tags ?? []).map((t) => t.name))
     expect(savedTags.some((names) => names.includes('Nuovo'))).toBe(true)
+  })
+})
+
+describe('categoria e metodo predefiniti di una voce nuova', () => {
+  beforeEach(() => {
+    vi.stubGlobal('document', { addEventListener: () => {}, visibilityState: 'visible' })
+    setActivePinia(createPinia())
+    stored.clear()
+    writes.length = 0
+  })
+
+  it("parte dai primi dell'elenco alfabetico, non dall'ultima voce usata", async () => {
+    const previousLocale = i18n.global.locale.value
+    try {
+      i18n.global.locale.value = 'it'
+      const finance = useFinanceStore()
+      await finance.init('it')
+      // Inverte l'ordine di creazione: i primi salvati non sono i primi del menu (che è alfabetico).
+      finance.replaceAll({
+        ...finance.data,
+        categories: [...finance.data.categories].reverse(),
+        paymentMethods: [...finance.data.paymentMethods].reverse(),
+      })
+      const firstCategory = finance.sortedTags.categories[0]!
+      const firstPaymentMethod = finance.sortedTags.paymentMethods[0]!
+      expect(firstCategory.name).toBe('Altro')
+      expect(firstPaymentMethod.name).toBe('Bonifico')
+      expect(firstCategory.id).not.toBe(finance.data.categories[0]!.id)
+      expect(firstPaymentMethod.id).not.toBe(finance.data.paymentMethods[0]!.id)
+
+      // Una voce appena salvata con altri tag non cambia il punto di partenza.
+      finance.saveOneTime({
+        name: 'Caffè',
+        amount: 150,
+        date: '2026-12-16',
+        categoryId: finance.data.categories[0]!.id,
+        paymentMethodId: finance.data.paymentMethods[0]!.id,
+        notes: '',
+        tagIds: [],
+      })
+      expect(finance.defaultTags()).toEqual({
+        categoryId: firstCategory.id,
+        paymentMethodId: firstPaymentMethod.id,
+      })
+    } finally {
+      i18n.global.locale.value = previousLocale
+    }
+  })
+
+  it("un rapido con categoria e metodo eliminati ripiega sui primi dell'elenco", async () => {
+    const finance = useFinanceStore()
+    await finance.init('it')
+    finance.replaceAll({
+      ...finance.data,
+      categories: [...finance.data.categories].reverse(),
+      paymentMethods: [...finance.data.paymentMethods].reverse(),
+    })
+
+    const created = finance.triggerQuickExpense(
+      { id: 'q-1', name: 'Caffè', amount: 120, categoryId: 'eliminata', paymentMethodId: 'eliminato', notes: '' },
+      '2026-12-23',
+    )
+
+    expect(created).toMatchObject(finance.defaultTags())
+  })
+
+  it('con elenchi vuoti restituisce stringhe vuote', () => {
+    const finance = useFinanceStore()
+    expect(finance.defaultTags()).toEqual({ categoryId: '', paymentMethodId: '' })
   })
 })

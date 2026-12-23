@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-30
+verified: 2026-12-23
 ---
 
 # Mappa del Codice
@@ -179,6 +179,7 @@ Questa mappa censisce l'intero repository Pocketly (`src/`, `server/`, `scripts/
 | [`src/utils/navStatus.ts`](../../src/utils/navStatus.ts) | Risoluzione deterministica dell'avviso prioritario per Impostazioni / Altro (`resolveSettingsAlert`: errore sync, aggiornamento PWA, promemoria backup) | [`src/utils/navStatus.test.ts`](../../src/utils/navStatus.test.ts) | [frontend.md](../architettura/frontend.md) |
 | [`src/utils/settingsSections.ts`](../../src/utils/settingsSections.ts) | Registro tipizzato delle 9 sezioni e dei 4 gruppi delle Impostazioni (`SETTINGS_SECTIONS`, `SETTINGS_GROUPS`, `DEFAULT_DESKTOP_SECTION`, `isSettingsSection`, `getSettingsSection`) | [`src/utils/settingsSections.test.ts`](../../src/utils/settingsSections.test.ts) | [frontend.md](../architettura/frontend.md) |
 | [`src/utils/money.ts`](../../src/utils/money.ts) | Conversione tra stringhe valutarie dell'utente e interi in centesimi: `toCents` (virgola o punto), `centsToInput` (separatore della lingua), `formatCents` | [`src/utils/utils.test.ts`](../../src/utils/utils.test.ts) | [modello-dati.md](./modello-dati.md) |
+| [`src/utils/amountField.ts`](../../src/utils/amountField.ts) | Campi importo: `isAmountDraft` e la direttiva `vAmountOnly`, che rifiuta lettere, simboli, un secondo separatore e più di due decimali | [`src/utils/amountField.test.ts`](../../src/utils/amountField.test.ts) | [componenti-e-viste.md](./componenti-e-viste.md) |
 | [`src/utils/modalViewport.ts`](../../src/utils/modalViewport.ts) | Gestione viewport e blocco scroll delle finestre modali su iOS/mobile: `readVisualViewportBox`, `createBackgroundScrollLock`, `shouldPreventModalTouchMove`, `findModalScrollables`, `refreshHorizontalScrollers`, `createHorizontalDragFallback`, `isRangeInput` | [`src/utils/modalViewport.test.ts`](../../src/utils/modalViewport.test.ts) | [frontend.md](../architettura/frontend.md) |
 | [`src/utils/uuidv5.ts`](../../src/utils/uuidv5.ts) | Generatore di UUID v5 deterministici basati su namespace e stringa | [`src/utils/utils.test.ts`](../../src/utils/utils.test.ts) | — |
 

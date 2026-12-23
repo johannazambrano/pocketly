@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-30
+verified: 2026-12-23
 ---
 
 # Backlog di Pocketly
@@ -41,6 +41,8 @@ collegamento, senza ripeterne il testo.
 | PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto | — | Jonny |
 | PKT-27 | Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15) | in corso | media | Johanna |
 | PKT-28 | Interazione nativa PWA, long press e animazioni OS-adattive | da fare | media | libero |
+| PKT-30 | Categoria e metodo dei moduli nuovi dai primi del menu | fatto | — | Jonny |
+| PKT-31 | Campi importo: solo numeri | in attesa di prova da telefono | media | Jonny |
 
 Stati possibili: `da fare`, `in corso`, `in attesa di …`, `idea da decidere`, `fatto nel ramo, da unire`, `fatto`, `annullato`.
 
@@ -487,3 +489,22 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Fatto quando:** regole native app shell e gettoni movimento/pressione su tutte e 6 le combinazioni in `src/style.css`, utility pure testate (`longPress`, `contextMenuLayout`, `sheetDrag`, `overlayStack`, `haptics`), composable `useLongPress`, `ContextMenuHost` integrato in `App.vue` + viste/componenti target, animazioni OS e drag-to-dismiss su `BaseModal`/`BottomNav`, chiavi `it`/`en` e documentazione aggiornati; `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi; verifica manuale sulle 6 combinazioni piattaforma × tema e sui dispositivi reali.
 - **Storia:**
   - 2026-11-25 aperta con progetto e piano implementativo salvato in [architettura/interazione-nativa-pwa.md](architettura/interazione-nativa-pwa.md).
+
+### PKT-30 — Categoria e metodo dei moduli nuovi dai primi del menu
+- **Stato:** fatto · **Priorità:** — · **Chi:** Jonny
+- **Perché:** nei moduli di inserimento categoria e metodo partivano dall'ultima voce usata dello stesso tipo (`finance.lastUsedTags`), riproponendo una scelta precedente invece del primo elemento del menu a tendina.
+- **Come:** `finance.defaultTags()` restituisce i primi elementi di `finance.sortedTags` (ordine alfabetico del menu); `TransactionForm`, `RecurringForm` e `QuickExpenseForm` lo usano per le voci nuove. Modifica, preset rapido, «Frequenti» e duplicazione conservano i valori espliciti. Rimosso `finance.lastUsedTags`.
+- **Fatto quando:** test unitari verdi, `typecheck`, `test:server`, `build` e `docs:check` verdi, documentazione aggiornata; verificato che spese ed entrate nuove partano da «Altro» e «Bonifico», anche dopo aver salvato voci con altri tag, e che modifica/preset/Frequenti/duplicazione restino invariati.
+- **Storia:**
+  - 2026-12-16 aperta e implementata nel ramo `fix/menu-tag-primi-elenco` (Jonny): `defaultTags` in `finance.ts` con test; aggiornati `TransactionForm.vue`, `RecurringForm.vue`, `QuickExpenseForm.vue` e `componenti-e-viste.md`.
+  - 2026-12-23 rinumerata da `PKT-29` (già usato dalla beta pubblica nel ramo di `PKT-25`; il commit `e0c2a37` riporta il vecchio numero). Anche il ripiego di `triggerQuickExpense` usa `defaultTags`, con test; corretta la voce `sortTagsByName` in `domain.md`.
+  - 2026-12-23 prova a mano riuscita e ramo unito in `develop` (Jonny).
+
+### PKT-31 — Campi importo: solo numeri
+- **Stato:** in attesa di prova da telefono · **Priorità:** media · **Chi:** Jonny
+- **Perché:** nei campi in euro si potevano scrivere lettere e simboli (`inputmode="decimal"` sceglie solo la tastiera); l'errore compariva solo al salvataggio.
+- **Come:** direttiva `vAmountOnly` (`src/utils/amountField.ts`) su tutti i campi importo: cifre, un separatore e due decimali; una modifica non valida è rifiutata per intero.
+- **Fatto quando:** test e controlli verdi; provato a mano che lettere e simboli non entrano, da tastiera e incollando, su PC e telefono.
+- **Storia:**
+  - 2026-12-23 aperta e implementata nel ramo `fix/importi-solo-numeri` (Jonny); prima prova a mano riuscita.
+  - 2026-12-23 ramo unito in `develop`; resta da registrare la prova da telefono (Jonny).

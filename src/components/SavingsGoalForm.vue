@@ -11,6 +11,7 @@ import { useDirty } from '@/composables/useDirty'
 import SubmitButton from './SubmitButton.vue'
 import FieldError from './FieldError.vue'
 import { useFormErrors } from '@/composables/useFormErrors'
+import { vAmountOnly } from '@/utils/amountField'
 
 const props = defineProps<{ open: boolean; item?: SavedGoal | null; deletable?: boolean }>()
 const emit = defineEmits<{ close: []; delete: [] }>()
@@ -119,7 +120,7 @@ function submit() {
       <div class="grid grid-cols-2 gap-2">
         <label class="block">
           <span class="field-label">{{ t('savings.targetAmount') }}</span>
-          <input
+          <input v-amount-only
             v-model="form.targetAmount"
             v-bind="fe.attrs('targetAmount')"
             inputmode="decimal"
@@ -131,7 +132,7 @@ function submit() {
         </label>
         <label class="block">
           <span class="field-label">{{ t('savings.currentAmount') }}</span>
-          <input
+          <input v-amount-only
             v-model="form.currentAmount"
             v-bind="fe.attrs('currentAmount')"
             inputmode="decimal"

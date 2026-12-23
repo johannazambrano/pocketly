@@ -9,6 +9,7 @@ import { useDirty } from '@/composables/useDirty'
 import SubmitButton from './SubmitButton.vue'
 import FieldError from './FieldError.vue'
 import { useFormErrors } from '@/composables/useFormErrors'
+import { vAmountOnly } from '@/utils/amountField'
 
 /** `deletable`: modifica di una voce esistente da una pagina che sa eliminarla; mostra "Elimina" ed emette `delete`. */
 const props = defineProps<{ open: boolean; item?: Loan | null; deletable?: boolean }>()
@@ -74,7 +75,7 @@ function submit() {
       <div class="grid grid-cols-2 gap-2">
         <label class="block">
           <span class="field-label">{{ t('loans.totalAmount') }}</span>
-          <input v-model="form.amount" v-bind="fe.attrs('amount')" inputmode="decimal" autocomplete="off" class="field" placeholder="0,00" />
+          <input v-amount-only v-model="form.amount" v-bind="fe.attrs('amount')" inputmode="decimal" autocomplete="off" class="field" placeholder="0,00" />
           <FieldError :id="fe.errorId('amount')" :message="fe.errors.amount" />
         </label>
         <label class="block">

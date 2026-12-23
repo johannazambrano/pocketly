@@ -261,16 +261,14 @@ export const useFinanceStore = defineStore('finance', () => {
   // --- movimenti ---------------------------------------------------------
 
   /**
-   * Categoria e metodo da cui parte una voce nuova: quelli dell'ultima voce aggiunta dello stesso tipo (le voci nuove
-   * vanno in fondo all'elenco), se esistono ancora; altrimenti i primi dell'elenco. Chi registra spesso la stessa cosa
-   * non deve cambiarli ogni volta, e non si salva "il primo della lista" senza volerlo.
+   * Categoria e metodo da cui parte una voce nuova: i primi dell'elenco come li mostra il menu a tendina (`sortedTags`),
+   * non l'ultima voce usata. Con elenchi vuoti restituisce stringhe vuote.
    */
-  function lastUsedTags(source: 'oneTime' | 'income' | 'recurring'): { categoryId: string; paymentMethodId: string } {
-    const list = source === 'oneTime' ? data.value.oneTimeExpenses : source === 'income' ? data.value.incomes : data.value.recurringExpenses
-    const last = list.at(-1)
-    const pick = (kind: TagKind, id: string | undefined) =>
-      (id && data.value[kind].some((t) => t.id === id) ? id : data.value[kind][0]?.id) ?? ''
-    return { categoryId: pick('categories', last?.categoryId), paymentMethodId: pick('paymentMethods', last?.paymentMethodId) }
+  function defaultTags(): { categoryId: string; paymentMethodId: string } {
+    return {
+      categoryId: sortedTags.value.categories[0]?.id ?? '',
+      paymentMethodId: sortedTags.value.paymentMethods[0]?.id ?? '',
+    }
   }
 
   function saveOneTime(item: WithOptionalId<OneTimeExpense>): OneTimeExpense {
@@ -308,8 +306,9 @@ export const useFinanceStore = defineStore('finance', () => {
    */
   function triggerQuickExpense(preset: QuickExpense, date: IsoDate = today.value): OneTimeExpense | null {
     if (!preset.amount || preset.amount <= 0) return null
-    const categoryId = tag('categories', preset.categoryId)?.id ?? data.value.categories[0]?.id
-    const paymentMethodId = tag('paymentMethods', preset.paymentMethodId)?.id ?? data.value.paymentMethods[0]?.id
+    const defaults = defaultTags()
+    const categoryId = tag('categories', preset.categoryId)?.id ?? defaults.categoryId
+    const paymentMethodId = tag('paymentMethods', preset.paymentMethodId)?.id ?? defaults.paymentMethodId
     if (!categoryId || !paymentMethodId) return null
     const tagIds = (preset.tagIds ?? []).filter((id) => !!tag('tags', id))
     return saveOneTime({
@@ -601,7 +600,7 @@ export const useFinanceStore = defineStore('finance', () => {
     quickExpenses,
     sortedTags,
     tag,
-    lastUsedTags,
+    defaultTags,
     saveOneTime,
     saveQuickExpense,
     deleteQuickExpense,
