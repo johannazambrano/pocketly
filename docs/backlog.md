@@ -26,8 +26,8 @@ collegamento, senza ripeterne il testo.
 | PKT-11 | Import dei tag da Excel | fatto | — | Jonny, Johanna |
 | PKT-12 | Progettare l'autenticazione nell'app | fatto | — | Jonny |
 | PKT-13 | Analisi di scalabilità e progettazione dell'eventuale evoluzione | fatto | — | Jonny |
-| PKT-14 | Analisi di sicurezza ed eventuali fix | in corso | media | Johanna |
-| PKT-15 | Analisi per migliorare la struttura attuale dell'app | da fare | media | libero |
+| PKT-14 | Analisi di sicurezza ed eventuali fix | fatto | — | Johanna, Jonny |
+| PKT-15 | Analisi per migliorare la struttura attuale dell'app | fatto | — | Jonny |
 | PKT-16 | Impostazioni divise per argomento | fatto | — | Jonny, Johanna |
 | PKT-17 | Categorie, metodi e tag in ordine alfabetico | fatto | — | Johanna |
 | PKT-18 | Implementazione piano di scalabilità (da PKT-13) | da fare | media | libero |
@@ -37,10 +37,12 @@ collegamento, senza ripeterne il testo.
 | PKT-22 | Sezione Patrimonio: monitoraggio e analisi del patrimonio | da fare | media | libero |
 | PKT-23 | Nascondere gli importi con un tocco | idea da decidere | bassa | libero |
 | PKT-24 | Scegliere cosa mostrare nella Dashboard | idea da decidere | bassa | libero |
-| PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | da fare | media | libero |
-| PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto nel ramo, da unire | media | Jonny |
-| PKT-30 | Categoria e metodo dei moduli nuovi dai primi del menu | fatto nel ramo, da unire | media | Jonny |
-| PKT-31 | Campi importo: solo numeri | fatto nel ramo, da unire | media | Jonny |
+| PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | in corso | media | Jonny |
+| PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto | — | Jonny |
+| PKT-27 | Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15) | in corso | media | Johanna |
+| PKT-28 | Interazione nativa PWA, long press e animazioni OS-adattive | da fare | media | libero |
+| PKT-30 | Categoria e metodo dei moduli nuovi dai primi del menu | fatto | — | Jonny |
+| PKT-31 | Campi importo: solo numeri | in attesa di prova da telefono | media | Jonny |
 
 Stati possibili: `da fare`, `in corso`, `in attesa di …`, `idea da decidere`, `fatto nel ramo, da unire`, `fatto`, `annullato`.
 
@@ -227,19 +229,48 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-17 in `develop` con `5e53524` (ramo `docs/scalabilita`, commit `0c3a83e`).
 
 ### PKT-14 — Analisi di sicurezza ed eventuali fix
-- **Stato:** in corso · **Priorità:** media · **Chi:** Johanna
+- **Stato:** fatto · **Priorità:** — · **Chi:** Johanna, Jonny
 - **Perché:** eseguire un'analisi di sicurezza dell'app (frontend, crittografia, sync, notifiche, backend e deploy) e applicare gli eventuali fix necessari.
 - **Fatto quando:** analisi di sicurezza completata e documentata; eventuali fix applicati e verificati (o tracciati in attività dedicate se richiedono interventi ampi).
 - **Storia:**
   - 2026-11-16 aperta.
   - 2026-11-23 presa in carico (Johanna).
+  - 2026-11-23 analisi nel ramo `fix/pkt-14-sicurezza` (Johanna), scritta in
+    [Analisi di Sicurezza](architettura/sicurezza.md). Corretti: intestazioni di sicurezza su nginx e Vercel (CSP e
+    altre), notifiche solo verso https pubblici e senza redirect, indirizzi dei dispositivi tolti dai log, tocco sulla
+    notifica solo verso pagine dell'app, `vue-i18n` aggiornato, impronta della CA nella guida. Restano da decidere la
+    CA locale senza vincoli (punto 1) e il minimo della password di sincronizzazione (punto 4); i dati in chiaro sul
+    dispositivo (punto 3) li copre `PKT-25` fase A.
+  - 2026-11-25 decisioni (Jonny, Johanna): punto 1 con una CA nuova limitata all'IP del container e chiave fuori dal
+    container, da reinstallare sui dispositivi dopo un backup; punto 4 spostato in `PKT-25` fase B1 (sincronizzazione
+    solo con account registrato). `develop` unito nel ramo (`e9bced2`); PKT-14 passa a Jonny, che fa il punto 1 e
+    unisce il ramo in `develop`.
+  - 2026-11-26 punto 1 completato nel ramo `fix/pkt-14-sicurezza` (Jonny): aggiornato `deploy/proxmox/make-cert.sh` con
+    CA ECDSA P-384 e `ca.key` cifrata da passphrase da tenere fuori dal container, `nameConstraints` critico conforme a
+    RFC 5280 / CA/B Forum §7.1.5 (`permitted;IP` sul singolo IP, esclusione altra famiglia IP ed `excluded;DNS:""`),
+    certificato server ECDSA P-256 con seriale casuale (`-rand_serial`) e senza `CN` ambiguo, verifica automatica
+    `openssl verify -x509_strict` prima della sostituzione atomica e guardie per `CA_KEY` esterna e `--new-ca`;
+    aggiornate [guida Proxmox](../deploy/proxmox/README.md), [sicurezza.md](architettura/sicurezza.md),
+    [deploy.md](architettura/deploy.md) e [mappa-codice.md](riferimento/mappa-codice.md). Resta il passaggio operativo
+    sul container Proxmox e sui dispositivi (backup, rigenerazione CA con verifica compatibilità iOS/Android, rimozione
+    `ca.key` dal container) e il successivo riallineamento/merge con `develop`.
+  - 2026-11-30 revisione (Johanna): lo script del ramo si fermava sempre alla firma del certificato del sito, perché
+    `openssl x509` non ha l'opzione `-rand_serial`, e in Git Bash su Windows `-subj "/O=Pocketly"` veniva riscritto come
+    percorso. Corretto nel ramo `fix/pkt-14-make-cert` (dal ramo di Jonny): seriale casuale a 128 bit con `-set_serial`,
+    Subject del certificato in un file di configurazione, variabile `TMPDIR` rinominata `WORKDIR`. Provati in Git Bash
+    nuova CA, rinnovo con `CA_KEY`, stop senza `ca.key`, cambio IP respinto, CA IPv6 e certificati per altri IP o domini
+    respinti da `openssl verify -x509_strict`.
+  - 2026-11-30 in `develop` con `46a019e` (ramo `fix/pkt-14-sicurezza`, commit `dbae8fc`, Jonny). Resta il passaggio operativo sul container Proxmox e sui dispositivi al prossimo deploy (backup, nuova CA con `--new-ca`, rimozione `ca.key`, verifica HTTPS su iOS/Android/PC).
 
 ### PKT-15 — Analisi per migliorare la struttura attuale dell'app
-- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Stato:** fatto · **Chi:** Jonny
 - **Perché:** analizzare la struttura attuale dell'app per individuare possibili miglioramenti architetturali, organizzativi e di manutenibilità.
+- **Risultato:** analisi empirica completa e strategia implementativa incrementale a 3 fasi documentate in [Analisi e Piano di Miglioramento Strutturale](architettura/struttura-e-manutenibilita.md) (deduplicazione `OneTimeView`/`IncomeView` e servizi condivisi, guardia idempotente `finance.init()`, scomposizione modulare di `DashboardView`, `BudgetView`, `notifications.ts`, `finance.ts`, `calculations.ts` e `style.css`, estensione `docs-check.mjs`, split del package backend `server/` e test su composables/store/servizi scoperti; coordinata con `PKT-14`, `PKT-18`, `PKT-22`, `PKT-24` e `PKT-25`). Aperta l'attività operativa `PKT-27`.
 - **Fatto quando:** analisi completata e documentata con proposte concrete di miglioramento e relativi task operativi aperti nel backlog.
 - **Storia:**
   - 2026-11-16 aperta.
+  - 2026-11-24 presa in carico (`d4e51bb`, Jonny).
+  - 2026-11-24 analisi e strategia implementativa completate (Jonny): redatta [struttura-e-manutenibilita.md](architettura/struttura-e-manutenibilita.md), aggiornato [README.md](README.md) e aperta `PKT-27` con link diretto al piano implementativo.
 
 ### PKT-16 — Impostazioni divise per argomento
 - **Stato:** fatto · **Priorità:** — · **Chi:** Jonny, Johanna
@@ -339,6 +370,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
     della media» confrontava il risultato senza togliere i salvadanai del mese con una media che li toglieva; ora
     `balanceVsAverage` li toglie da tutte e due le parti. Nello stesso ramo, fuori da `PKT-19`: sulla Dashboard il
     messaggio «nessun addebito in arrivo» compariva anche sotto un elenco corto di prossimi addebiti.
+  - 2026-11-23 in `develop` con `b9e1a09`; `develop` portato in `main` con `a3a072e` (Johanna).
 
 ### PKT-20 — Barra in basso per iPhone, Android e PC con «+» che segue la pagina
 - **Stato:** fatto · **Priorità:** — · **Chi:** Jonny, Johanna
@@ -381,6 +413,7 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
     In `develop` con `040c0b7` (`29b3649` `suggestTags` con i test, `f0e55d5` nuovo `TagInput`): a campo vuoto i 6
     tag più usati, scrivendo quelli che corrispondono senza badare a maiuscole e accenti, «Crea #nome» se il nome
     non esiste; tag scelti come pillole sotto il campo. Da provare sui telefoni nella versione di prova di `develop`.
+  - 2026-11-23 `develop` portato in `main` con `a3a072e` (Johanna).
 
 ### PKT-22 — Sezione Patrimonio: monitoraggio e analisi del patrimonio
 - **Stato:** da fare · **Priorità:** media · **Chi:** libero
@@ -415,15 +448,19 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-20 aperta dall'idea di Jonny (Johanna).
 
 ### PKT-25 — Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12)
-- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Stato:** in corso · **Priorità:** media · **Chi:** Jonny
 - **Perché:** implementare l'autenticazione progettata in `PKT-12` (blocco locale opzionale con cifratura IndexedDB at-rest, Master Password unica Zero-Knowledge con compatibilità password manager, account su invito/admin con sessioni revocabili su SQLite WAL e archivi condivisi coppia/famiglia). Tutte le specifiche crittografiche, le API, lo schema SQLite e i contratti HTML per password manager sono documentati in [Progetto e Piano Implementativo: Autenticazione](architettura/autenticazione.md).
 - **Come partire:** seguire il piano operativo in 3 fasi indipendenti della [Sezione 7 di autenticazione.md](architettura/autenticazione.md#7-piano-implementativo-a-3-fasi-guida-operativa-per-pkt-25) (chi prende in carico il lavoro può dividerle in sotto-task): **Fase A** blocco locale + cifratura IndexedDB at-rest (`'finance-data'` e `SyncState.base`, solo frontend, offline-first); **Fase B1** account Zero-Knowledge, sessioni `HttpOnly` revocabili e backend SQLite WAL (coordinata con `PKT-18` Fase 3); **Fase B2** archivi condivisi coppia/famiglia via ECDH P-256.
 - **Fatto quando:** le fasi implementate (o i rispettivi sotto-task aperti) sono coperte da test client e server, verificate con password manager e sulle 6 combinazioni piattaforma × tema, con `mappa-codice.md` e documentazione aggiornati e `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi.
 - **Storia:**
   - 2026-11-20 aperta da progetto PKT-12 (Jonny), collegata a [architettura/autenticazione.md](architettura/autenticazione.md).
+  - 2026-11-25 la fase B1 copre anche il punto 4 di `PKT-14` (password della sincronizzazione corta): la sincronizzazione
+    si attiva solo con un account registrato, e lì si decidono lunghezza minima e robustezza della password
+    ([sicurezza.md](architettura/sicurezza.md)).
+  - 2026-11-30 presa in carico (Jonny): lavoro sul ramo `feature/pkt-25-autenticazione`.
 
 ### PKT-26 — Blocco scroll e viewport delle modali su iPhone
-- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
+- **Stato:** fatto · **Priorità:** — · **Chi:** Jonny
 - **Perché:** su iPhone, aprendo la modale per inserire una spesa (`TransactionForm` dentro `BaseModal`), trascinando il dito in orizzontale, verticale o con movimenti combinati 2D il contenuto del foglio si spostava liberamente come una pagina web senza vincoli (`body.style.overflow = 'hidden'` ignorato da iOS WebKit, mancanza di `overflow-x-hidden` e `touch-pan-y`, intestazione dentro l'area scorrevole e `fixed inset-0` / `90dvh` non adattati a `window.visualViewport` con tastiera virtuale aperta).
 - **Come:** utility testata [`modalViewport.ts`](../src/utils/modalViewport.ts) (`createBackgroundScrollLock`, `readVisualViewportBox`, `shouldPreventModalTouchMove`, `findModalScrollables`, `refreshHorizontalScrollers`, `createHorizontalDragFallback`) integrata in `BaseModal.vue`: blocco scroll di sfondo compatibile con iOS e modali sovrapposte, overlay ancorato a `visualViewport` (con azzeramento derive `offsetTop`), sfondo separato `touch-none`, testata fissa (`shrink-0 touch-none`) e corpo scorrevole solo in verticale (`overflow-x-hidden overflow-y-auto overscroll-contain touch-manipulation`), preservando fin dalla prima apertura con tastiera lo scorrimento orizzontale interno (chip «Frequenti» in `TransactionForm.vue` con `overflow-y-hidden touch-pan-x will-change-scroll`, reflow post-tastiera e fallback `scrollLeft` quando WebKit congela lo scroller nativo). Aggiunto `overflow-x: clip` su `html`/`body` e `max-w-full` su `.field` in `src/style.css`.
 - **Fatto quando:** test unitari verdi, `typecheck`, `test:server`, `build` e `docs:check` verdi, documentazione aggiornata; verificato su iPhone (Safari e PWA) che la modale resti ferma su scorrimenti orizzontali/2D e scorra solo in verticale quando serve.
@@ -431,20 +468,43 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-11-23 aperta e implementata nel ramo `fix/modale-scroll-ios` (Jonny, `ecc4017`): introdotta `modalViewport.ts` con test unitari, aggiornati `BaseModal.vue`, `TransactionForm.vue`, `style.css` e documentazione (`mappa-codice.md`, `componenti-e-viste.md`, `frontend.md`).
   - 2026-11-23 seconda iterazione dopo prova su iPhone (`1b514c6`): `touch-manipulation` sul corpo e `overflow-y-hidden touch-pan-x will-change-scroll` sui chip «Frequenti».
   - 2026-11-23 terza iterazione dopo prova su iPhone: azzeramento derive `visualViewport.offsetTop`, reflow reale post-tastiera (`refreshHorizontalScrollers` a 350 ms) e fallback `createHorizontalDragFallback` su `scrollLeft` (con soppressione click accidentali) se `WKChildScrollView` resta bloccato alla prima apertura con tastiera. Da riprovare su iPhone e unire in `develop`.
+  - 2026-11-23 in `develop` con `1d663dd`; `develop` portato in `main` con `a3a072e` (Johanna).
+
+### PKT-27 — Implementazione piano di miglioramento strutturale e manutenibilità (da PKT-15)
+- **Stato:** in corso · **Priorità:** media · **Chi:** Johanna
+- **Perché:** implementare i miglioramenti strutturali, di deduplicazione, modularità, quality gates e copertura test individuati nell'analisi `PKT-15` (inclusi i filtri dei tag copiati tra Entrate e Spese segnalati in `PKT-06`), documentati in [Analisi e Piano di Miglioramento Strutturale](architettura/struttura-e-manutenibilita.md).
+- **Come partire:** seguire il piano incrementale a 3 fasi e le specifiche tecniche della [Sezione 4 di struttura-e-manutenibilita.md](architettura/struttura-e-manutenibilita.md#4-specifiche-tecniche-operative-guida-operativa-per-pkt-27) (chi prende in carico il lavoro può suddividerlo in PR/sotto-task per Fase 1, Fase 2 e Fase 3: Fase 1 deduplicazione `OneTimeView`/`IncomeView` e servizi/utility condivise + guardia `finance.init()` + `docs-check.mjs`; Fase 2 scomposizione `DashboardView`, `BudgetView`, `notifications.ts`, `finance.ts`, `calculations.ts`, `style.css` e `components/`; Fase 3 modularizzazione `server/main.py` e copertura test su composables, store e servizi scoperti). Coordinato con `PKT-18`, `PKT-22`, `PKT-24` e `PKT-25`.
+- **Fatto quando:** gli interventi prioritari (o i rispettivi sotto-task) sono implementati con zero breaking changes, `mappa-codice.md` e documentazione aggiornati, verifica visiva sulle 6 combinazioni piattaforma × tema per i refactor UI/CSS, e `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi.
+- **Storia:**
+  - 2026-11-24 aperta da analisi PKT-15 (Jonny), collegata a [architettura/struttura-e-manutenibilita.md](architettura/struttura-e-manutenibilita.md).
+  - 2026-11-26 presa in carico (Johanna): si parte dalla Fase 1 sul ramo `feature/pkt-27-fase-1`.
+  - 2026-11-26 Fase 1, prima parte sul ramo `feature/pkt-27-fase-1` (Johanna): `4f1c47a` trasporto HTTP, Base64 e clone condivisi, date di `excelImport.ts` da `dates.ts` (§4.2); `c5604ca` `finance.init()` una volta sola con `dispose()`, `cleanup()` e `detectPlatform` in `notifications.ts` (§4.3); `09bafeb` filtro per tag condiviso tra Spese ed Entrate con `useTagFilteredEntries` e `TagFilterPanel` (§4.1, chiude la duplicazione segnalata in `PKT-06`). Test, tipi, build e `docs:check` verdi. Restano per la Fase 1 le estensioni di `docs-check.mjs` e i 3 disallineamenti documentali (§4.6).
+  - 2026-11-26 Fase 1 completata sul ramo `feature/pkt-27-fase-1` (Johanna): `docs-check.mjs` controlla che i file in `source-files:` dei front-matter esistano e che in `src/` non ci siano colori fissi della palette Tailwind (Invariante #8); corretti i 3 disallineamenti del §2.5 (gettoni in `frontend.md`, 40 componenti in `README.md` e `componenti-e-viste.md`, frase rovinata e ripetuta su `DashboardView`). Restano la Fase 2 e la Fase 3.
+  - 2026-11-26 Fase 1 in `develop` con `1ad30e9` (Johanna).
+
+### PKT-28 — Interazione nativa PWA, long press e animazioni OS-adattive
+- **Stato:** da fare · **Priorità:** media · **Chi:** libero
+- **Perché:** eliminare i comportamenti tipici da pagina web nella PWA (selezione accidentale del testo, callout nativo di Safari/Chrome, doppio tap per zoom, pull-to-refresh involontario, trascinamento icone) e introdurre un sistema unificato di pressione prolungata (long press su mobile / tasto destro su PC), feedback tattile/aptico, menu contestuale dinamico e animazioni conformi agli standard del sistema operativo in cui gira l'app (**iOS** Haptic Touch `UIMenu` Liquid Glass con curve spring, **Android** Material 3 Expressive Modal Bottom Sheet con ripple radiale, vibrazione e drag-to-dismiss, **Desktop** Popover al cursore navigabile da tastiera).
+- **Come partire:** tutte le decisioni confermate, la matrice grafica/animazioni per piattaforma, le specifiche file per file e la checklist di verifica sono salvate in [Progetto e Piano Implementativo: Interazione Nativa PWA](architettura/interazione-nativa-pwa.md). Intervento puramente frontend senza cambi a `FinanceData` v3 né al backend; aprire un ramo dedicato (es. `feature/pkt-28-interazione-nativa`) e seguire le 6 fasi del documento (preservando `PKT-26` su `BaseModal` e `modalViewport.ts`).
+- **Fatto quando:** regole native app shell e gettoni movimento/pressione su tutte e 6 le combinazioni in `src/style.css`, utility pure testate (`longPress`, `contextMenuLayout`, `sheetDrag`, `overlayStack`, `haptics`), composable `useLongPress`, `ContextMenuHost` integrato in `App.vue` + viste/componenti target, animazioni OS e drag-to-dismiss su `BaseModal`/`BottomNav`, chiavi `it`/`en` e documentazione aggiornati; `npm run test`, `npm run typecheck`, `npm run test:server`, `npm run build` e `npm run docs:check` tutti verdi; verifica manuale sulle 6 combinazioni piattaforma × tema e sui dispositivi reali.
+- **Storia:**
+  - 2026-11-25 aperta con progetto e piano implementativo salvato in [architettura/interazione-nativa-pwa.md](architettura/interazione-nativa-pwa.md).
 
 ### PKT-30 — Categoria e metodo dei moduli nuovi dai primi del menu
-- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
+- **Stato:** fatto · **Priorità:** — · **Chi:** Jonny
 - **Perché:** nei moduli di inserimento categoria e metodo partivano dall'ultima voce usata dello stesso tipo (`finance.lastUsedTags`), riproponendo una scelta precedente invece del primo elemento del menu a tendina.
 - **Come:** `finance.defaultTags()` restituisce i primi elementi di `finance.sortedTags` (ordine alfabetico del menu); `TransactionForm`, `RecurringForm` e `QuickExpenseForm` lo usano per le voci nuove. Modifica, preset rapido, «Frequenti» e duplicazione conservano i valori espliciti. Rimosso `finance.lastUsedTags`.
 - **Fatto quando:** test unitari verdi, `typecheck`, `test:server`, `build` e `docs:check` verdi, documentazione aggiornata; verificato che spese ed entrate nuove partano da «Altro» e «Bonifico», anche dopo aver salvato voci con altri tag, e che modifica/preset/Frequenti/duplicazione restino invariati.
 - **Storia:**
   - 2026-12-16 aperta e implementata nel ramo `fix/menu-tag-primi-elenco` (Jonny): `defaultTags` in `finance.ts` con test; aggiornati `TransactionForm.vue`, `RecurringForm.vue`, `QuickExpenseForm.vue` e `componenti-e-viste.md`.
   - 2026-12-23 rinumerata da `PKT-29` (già usato dalla beta pubblica nel ramo di `PKT-25`; il commit `e0c2a37` riporta il vecchio numero). Anche il ripiego di `triggerQuickExpense` usa `defaultTags`, con test; corretta la voce `sortTagsByName` in `domain.md`.
+  - 2026-12-23 prova a mano riuscita e ramo unito in `develop` (Jonny).
 
 ### PKT-31 — Campi importo: solo numeri
-- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
+- **Stato:** in attesa di prova da telefono · **Priorità:** media · **Chi:** Jonny
 - **Perché:** nei campi in euro si potevano scrivere lettere e simboli (`inputmode="decimal"` sceglie solo la tastiera); l'errore compariva solo al salvataggio.
 - **Come:** direttiva `vAmountOnly` (`src/utils/amountField.ts`) su tutti i campi importo: cifre, un separatore e due decimali; una modifica non valida è rifiutata per intero.
 - **Fatto quando:** test e controlli verdi; provato a mano che lettere e simboli non entrano, da tastiera e incollando, su PC e telefono.
 - **Storia:**
   - 2026-12-23 aperta e implementata nel ramo `fix/importi-solo-numeri` (Jonny); prima prova a mano riuscita.
+  - 2026-12-23 ramo unito in `develop`; resta da registrare la prova da telefono (Jonny).

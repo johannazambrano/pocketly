@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-11-20
+verified: 2026-11-30
 ---
 
 # Indice della Documentazione di Pocketly
@@ -25,6 +25,8 @@ Benvenuto nella documentazione di **Pocketly**. Questo indice è strutturato per
 | Voglio valutare la **scalabilità** dell'app e il piano evolutivo | [Analisi e Progetto di Scalabilità](architettura/scalabilita.md) |
 | Voglio consultare il progetto di **autenticazione, blocco locale e multi-utente** | [Progetto Autenticazione](architettura/autenticazione.md) |
 | Voglio consultare il progetto e piano della **sezione Patrimonio** | [Progetto Sezione Patrimonio](architettura/patrimonio.md) |
+| Voglio consultare l'analisi su **struttura, modularità e manutenibilità** | [Analisi e Piano di Miglioramento Strutturale](architettura/struttura-e-manutenibilita.md) |
+| Voglio consultare il progetto di **interazione nativa PWA, long press e animazioni OS** | [Progetto Interazione Nativa PWA](architettura/interazione-nativa-pwa.md) |
 | Voglio **aggiungere una nuova schermata/vista** | [Guida: Aggiungere una Vista](guide/aggiungere-una-vista.md) |
 | Voglio **aggiungere un nuovo campo** a una transazione o modello | [Guida: Aggiungere un Campo ai Dati](guide/aggiungere-un-campo-ai-dati.md) |
 | Voglio eseguire i **test** o preparare una nuova build | [Guida: Test e Release](guide/test-e-release.md) |
@@ -32,6 +34,7 @@ Benvenuto nella documentazione di **Pocketly**. Questo indice è strutturato per
 | Voglio vedere **cosa c'è da fare** o prendere in carico un task | [Backlog del Progetto](backlog.md) |
 | Voglio verificare i **limiti o bug noti** dell'applicazione | [Stato e Difetti Noti](known-issues.md) |
 | Voglio configurare il **deploy su Proxmox LXC con Nginx** | [Deploy Proxmox](architettura/deploy.md) |
+| Voglio sapere cosa protegge l'app e cosa resta da fare sulla **sicurezza** | [Analisi di Sicurezza](architettura/sicurezza.md) |
 
 ---
 
@@ -52,12 +55,15 @@ docs/
 │   ├── scalabilita.md                 <-- Analisi limiti e progetto evolutivo (PKT-13)
 │   ├── autenticazione.md              <-- Progetto e piano autenticazione Zero-Knowledge (PKT-12)
 │   ├── patrimonio.md                  <-- Progetto e piano implementativo Patrimonio (PKT-22)
+│   ├── sicurezza.md                   <-- Analisi di sicurezza e correzioni (PKT-14)
+│   ├── struttura-e-manutenibilita.md  <-- Analisi struttura e piano refactoring (PKT-15)
+│   ├── interazione-nativa-pwa.md      <-- Progetto interazione nativa, long press e animazioni OS (PKT-28)
 │   └── deploy.md                      <-- Proxmox LXC, systemd, Nginx, proxy Vite
 ├── riferimento/
 │   ├── mappa-codice.md                <-- Tabella file -> responsabilità -> test
 │   ├── modello-dati.md                <-- Tipi TS, centesimi, migrazione schemi
 │   ├── domain.md                      <-- Funzioni pure di calcolo contabile
-│   └── componenti-e-viste.md          <-- Dettaglio delle 9 viste e 27 componenti
+│   └── componenti-e-viste.md          <-- Dettaglio delle 9 viste e 40 componenti
 ├── guide/
 │   ├── aggiungere-una-vista.md        <-- Step-by-step per nuove viste
 │   ├── aggiungere-un-campo-ai-dati.md <-- Step-by-step modello + migrazione + merge
