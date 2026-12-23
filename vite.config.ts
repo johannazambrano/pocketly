@@ -126,5 +126,6 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    setupFiles: ['./scripts/vitest-setup.mjs'],
   },
 })

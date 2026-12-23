@@ -2,7 +2,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
@@ -139,8 +139,17 @@ function checkMarkdownLinks() {
 // --------------------------------------------------------------------------
 async function checkI18n() {
   try {
-    const itModule = await import(pathToFileURL(path.join(ROOT, 'src', 'i18n', 'it.ts')).href)
-    const enModule = await import(pathToFileURL(path.join(ROOT, 'src', 'i18n', 'en.ts')).href)
+    // Node 20 non carica i `.ts`: si transpilano con `typescript` (già tra le dipendenze di sviluppo).
+    const loadTs = async (file) => {
+      const { default: ts } = await import('typescript')
+      const source = fs.readFileSync(path.join(ROOT, 'src', 'i18n', file), 'utf8')
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      })
+      return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+    }
+    const itModule = await loadTs('it.ts')
+    const enModule = await loadTs('en.ts')
 
     function getKeys(obj, prefix = '') {
       let keys = []
