@@ -1626,4 +1626,41 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     ).rejects.toBeInstanceOf(MasterKeyLockedError)
     expect(reloaded.localLockEnabled).toBe(false)
   })
+
+
+  it('due schede non ruotano il refresh token contemporaneamente', async () => {
+    const backend = createFakeBackend()
+    let running = 0
+    let overlaps = 0
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) !== '/api/auth/refresh') return backend.fetchMock(input, init)
+      if (running++) overlaps++
+      await new Promise((r) => setTimeout(r, 5))
+      running--
+      return backend.fetchMock(input, init)
+    })
+    // Web Locks condiviso dalle schede dello stesso sito: una richiesta alla volta per nome
+    let queue: Promise<unknown> = Promise.resolve()
+    const request = vi.fn((_name: string, task: () => Promise<unknown>) => {
+      const result = queue.then(task)
+      queue = result.catch(() => {})
+      return result
+    })
+    vi.stubGlobal('navigator', { onLine: true, locks: { request } })
+
+    const tabA = useAuthStore()
+    await tabA.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    setActivePinia(createPinia())
+    const tabB = useAuthStore()
+
+    await Promise.all([tabA.refreshSession(), tabB.refreshSession()])
+
+    expect(request).toHaveBeenCalledWith('pocketly-refresh', expect.any(Function))
+    expect(overlaps).toBe(0)
+  })
 })

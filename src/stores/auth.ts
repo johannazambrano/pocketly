@@ -339,6 +339,15 @@ export const useAuthStore = defineStore('auth', () => {
     return accessToken
   }
 
+  /**
+   * Ogni refresh ruota il token nel cookie, che le schede condividono: due richieste insieme lo presentano due volte
+   * e il server le legge come un furto, chiudendo la sessione. Con Web Locks la seconda parte dopo la prima.
+   */
+  function rotateRefreshToken(): Promise<AuthSessionPayload> {
+    const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
+    return locks ? locks.request('pocketly-refresh', () => authApi.refresh()) : authApi.refresh()
+  }
+
   async function refreshSession(): Promise<string | null> {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return null
@@ -346,7 +355,7 @@ export const useAuthStore = defineStore('auth', () => {
     if (refreshInFlight) return refreshInFlight
     refreshInFlight = (async () => {
       try {
-        const session = await authApi.refresh()
+        const session = await rotateRefreshToken()
         applySessionPayload(session)
         if (masterEncKey) {
           await unlockVaultDeksFromList(session.vaults, session.user, masterEncKey, { ignoreFailures: true })
