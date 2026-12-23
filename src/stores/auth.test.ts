@@ -1419,4 +1419,41 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     expect(idbStore.has(AUTH_VAULTS_META_KEY)).toBe(false)
     expect(idbStore.has(syncConfigKey(personalId))).toBe(true)
   })
+
+
+  it('un riavvio prima di confermare la Recovery Key non nasconde i dati già presenti', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const initial = createDefaultData('it')
+    initial.oneTimeExpenses.push({
+      id: 'exp-prima',
+      name: 'Spesa di prima',
+      amount: 1500,
+      date: '2026-12-02',
+      categoryId: initial.categories[0]!.id,
+      paymentMethodId: initial.paymentMethods[0]!.id,
+      notes: '',
+      tagIds: [],
+    })
+    idbStore.set(FINANCE_DATA_KEY, initial)
+    const auth = useAuthStore()
+    await auth.init()
+    await auth.startUnlockedSession('it')
+    await auth.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    await vi.waitFor(() => expect(idbStore.get(ACTIVE_VAULT_ID_KEY)).toBe('vault-personal-1'))
+
+    // La PWA viene chiusa nella schermata della Recovery Key: `switchVault` non è mai stato chiamato.
+    setActivePinia(createPinia())
+    const reloaded = useAuthStore()
+    await reloaded.init()
+    expect(reloaded.activeVaultId).toBe('vault-personal-1')
+    await reloaded.startUnlockedSession('it')
+
+    expect(useFinanceStore().data.oneTimeExpenses.map((e) => e.name)).toEqual(['Spesa di prima'])
+  })
 })

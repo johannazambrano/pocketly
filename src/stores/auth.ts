@@ -71,7 +71,6 @@ import {
   migrateLocalStorageToPlaintext,
   setLocalVaultKey,
 } from '@/services/localVault'
-import { migrateDefaultDataToVault } from '@/services/storage'
 import { useBackupStore } from '@/stores/backup'
 import { useFinanceStore } from '@/stores/finance'
 import { useNotificationsStore } from '@/stores/notifications'
@@ -392,7 +391,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function startUnlockedSession(locale: string = i18n.global.locale.value): Promise<void> {
     const bootVaultId = activeVaultId.value ?? null
-    await finance.init(locale, bootVaultId)
+    const bootKind = accountVaults.value.find((v) => v.id === bootVaultId)?.kind
+    await finance.init(locale, bootVaultId, { adoptDefaultData: bootKind === 'personal' })
     if (finance.loadError) return
     await Promise.all([backup.init(bootVaultId), sync.init(bootVaultId), notifications.init(bootVaultId)])
     if (accountVaults.value.length > 0 && !isAuthenticated.value && !accountSessionExpired.value && sync.available !== false) {
@@ -423,11 +423,7 @@ export const useAuthStore = defineStore('auth', () => {
 
     activeVaultId.value = targetVaultId
     await persistVaultMeta(accountVaults.value, targetVaultId)
-    if (target.kind === 'personal') {
-      await migrateDefaultDataToVault(targetVaultId).catch(() => false)
-    }
-
-    await finance.init(locale, targetVaultId)
+    await finance.init(locale, targetVaultId, { adoptDefaultData: target.kind === 'personal' })
     if (finance.loadError) return
     await Promise.all([backup.init(targetVaultId), sync.init(targetVaultId), notifications.init(targetVaultId)])
 

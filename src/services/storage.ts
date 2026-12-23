@@ -47,7 +47,9 @@ function loadLegacy(): FinanceData | null {
 
 /** I dati salvati così come sono, senza leggerli: per scaricarli quando non si riescono a leggere. */
 export async function readStoredDataRaw(vaultId: string | null = activeStorageVaultId): Promise<unknown> {
-  return (await get<unknown>(financeDataKey(vaultId))) ?? null
+  const stored = await get<unknown>(financeDataKey(vaultId))
+  // Un archivio personale mai copiato (copia non riuscita): da scaricare restano i dati di partenza.
+  return stored ?? (vaultId ? await get<unknown>(FINANCE_DATA_KEY) : undefined) ?? null
 }
 
 /**

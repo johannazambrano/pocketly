@@ -25,7 +25,7 @@ import { movementFor, savingsSummary, sortSavingsGoals, withSavedAmounts } from 
 import { createDefaultData, createEmptyData } from '@/domain/defaults'
 import { countTagUsage, sortTagsByName, type TagKind } from '@/domain/tags'
 import { LOCALES, i18n } from '@/i18n'
-import { deviceDataStore, setActiveStorageVault, type DataStore } from '@/services/storage'
+import { deviceDataStore, migrateDefaultDataToVault, setActiveStorageVault, type DataStore } from '@/services/storage'
 import { harmonizedColors, pickUniqueColor, randomUniqueColor } from '@/utils/colors'
 import { addDays, lastDayOfMonth, parseIsoDate, todayIso, yearOf } from '@/utils/dates'
 import { newId } from '@/utils/id'
@@ -103,20 +103,26 @@ export const useFinanceStore = defineStore('finance', () => {
     if (document.visibilityState === 'hidden' && saveTimer) void flush()
   }
 
-  function init(locale: string, vaultId: string | null = null): Promise<void> {
+  /**
+   * Con `adoptDefaultData` (archivio personale di un account) i dati ancora nella chiave di default passano
+   * all'archivio prima di caricarlo: senza, dopo una registrazione interrotta si partirebbe vuoti.
+   */
+  function init(locale: string, vaultId: string | null = null, options?: { adoptDefaultData?: boolean }): Promise<void> {
     const cleanVaultId = vaultId?.trim() || null
     if (initPromise && activeVaultId.value !== cleanVaultId) {
       initPromise = null
     }
     activeVaultId.value = cleanVaultId
     setActiveStorageVault(cleanVaultId)
-    initPromise ??= load(locale, cleanVaultId)
+    initPromise ??= load(locale, cleanVaultId, options?.adoptDefaultData === true)
     return initPromise
   }
 
-  async function load(locale: string, vaultId: string | null) {
+  async function load(locale: string, vaultId: string | null, adoptDefaultData: boolean) {
     let loaded: FinanceData | null = null
     try {
+      // Se la copia non riesce si finisce nel `catch`: creare dati vuoti la impedirebbe per sempre.
+      if (adoptDefaultData && vaultId) await migrateDefaultDataToVault(vaultId)
       loaded = await dataStore.load(vaultId)
     } catch (e) {
       console.error('Caricamento non riuscito', e)
