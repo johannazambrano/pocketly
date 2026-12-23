@@ -442,6 +442,8 @@ export default {
       enableButton: 'Attiva blocco locale',
       enabling: 'Attivazione…',
       enableError: 'Impossibile attivare il blocco locale su questo dispositivo.',
+      masterPasswordLabel: 'Master Password dell’account (serve a proteggere le chiavi degli archivi)',
+      masterPasswordError: 'Master Password non verificata: controllala e che il server sia raggiungibile.',
       enabledToast: 'Blocco locale attivato e dati cifrati sul dispositivo.',
       activeSummary: 'Blocco locale attivo: dati e configurazione sync sono cifrati sul dispositivo.',
       privacyScreenHint: 'Quando porti l’app in background compare una schermata opaca per nascondere gli importi nello switcher app.',

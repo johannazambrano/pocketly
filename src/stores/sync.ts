@@ -14,6 +14,7 @@ import {
   syncConfigKey,
   type SyncConfigData,
 } from '@/services/localVault'
+import { toNonExtractableLocalDataKey } from '@/services/authCrypto'
 import { createSyncApi, createVaultSyncApi, getSyncServerInfo } from '@/services/sync/api'
 import {
   prepareConnection,
@@ -115,7 +116,14 @@ export const useSyncStore = defineStore('sync', () => {
       if (next) {
         const normalized: SyncConfig = { ...next, state: clonePlain(next.state) }
         const localKey = getLocalVaultKey()
-        await set(targetKey, localKey ? await encryptSyncConfig(normalized, localKey, vaultId) : normalized)
+        if (localKey) {
+          await set(targetKey, await encryptSyncConfig(normalized, localKey, vaultId))
+        } else if (isAccountSyncConfig(normalized) && normalized.vaultDek.extractable) {
+          // Senza blocco su disco va una copia da cui la chiave non si può esportare.
+          await set(targetKey, { ...normalized, vaultDek: await toNonExtractableLocalDataKey(normalized.vaultDek) })
+        } else {
+          await set(targetKey, normalized)
+        }
       } else {
         await del(targetKey)
       }

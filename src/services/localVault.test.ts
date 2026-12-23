@@ -45,6 +45,9 @@ vi.mock('idb-keyval', () => ({
   set: (key: IDBValidKey, value: unknown) => setSpy(key, value),
   setMany: (entries: [IDBValidKey, unknown][]) => setManySpy(entries),
   keys: vi.fn(async () => [...idbStore.keys()]),
+  del: vi.fn(async (key: IDBValidKey) => {
+    idbStore.delete(key)
+  }),
 }))
 
 describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
@@ -238,9 +241,9 @@ describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
     expect(idbStore.get(SYNC_CONFIG_KEY)).toEqual(plainSync)
   })
 
-  it('cifra e decifra AccountSyncConfigData (vaultId, keyVersion, vaultDek non estraibile)', async () => {
+  it('cifra e decifra AccountSyncConfigData (vaultId, keyVersion e vaultDek dentro la parte cifrata)', async () => {
     const localKey = await generateLocalDataKey(false)
-    const vaultDek = await generateLocalDataKey(false)
+    const vaultDek = await generateLocalDataKey(true)
     const baseData = createDefaultData('it')
     baseData.oneTimeExpenses.push({
       id: 'acc-1',
@@ -263,13 +266,16 @@ describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
     expect(isEncryptedSyncConfigRecord(encrypted)).toBe(true)
     expect(JSON.stringify(encrypted)).not.toContain('vault-uuid-123')
     expect(JSON.stringify(encrypted)).not.toContain('Spesa account privata')
+    // Nessuna chiave utilizzabile fuori dalla parte cifrata: a app bloccata non si decifra il vault
+    expect(Object.values(encrypted).some((v) => v instanceof CryptoKey)).toBe(false)
 
     const back = await decryptSyncConfig(encrypted, localKey)
     expect(isAccountSyncConfig(back)).toBe(true)
     if (isAccountSyncConfig(back)) {
       expect(back.vaultId).toBe('vault-uuid-123')
       expect(back.keyVersion).toBe(2)
-      expect(back.vaultDek).toBe(vaultDek)
+      const raw = async (k: CryptoKey) => new Uint8Array(await crypto.subtle.exportKey('raw', k))
+      expect(await raw(back.vaultDek)).toEqual(await raw(vaultDek))
     }
     expect(back.state).toEqual(accountCfg.state)
   })
@@ -283,7 +289,7 @@ describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
     expect(notificationShownKey('v-casa')).toBe('notifications-shown:v-casa')
 
     const localKey = await generateLocalDataKey(false)
-    const vaultDek = await generateLocalDataKey(false)
+    const vaultDek = await generateLocalDataKey(true)
     const dDefault = createDefaultData('it')
     const dShared = createDefaultData('it')
     dShared.oneTimeExpenses.push({
@@ -319,5 +325,26 @@ describe('localVault — cifratura at-rest e gestione chiave in RAM', () => {
     expect(idbStore.get(FINANCE_DATA_KEY)).toEqual(dDefault)
     expect(idbStore.get(financeDataKey('v-casa'))).toEqual(dShared)
     expect(idbStore.get(syncConfigKey('v-casa'))).toEqual(sharedSync)
+  })
+
+  it('con una DEK non estraibile su disco usa quella fornita, oppure scarta la configurazione', async () => {
+    const localKey = await generateLocalDataKey(false)
+    const stored = await generateLocalDataKey(false)
+    const config: SyncConfigData = {
+      mode: 'account',
+      vaultId: 'v-casa',
+      keyVersion: 1,
+      vaultDek: stored,
+      state: { version: 1, base: createDefaultData('it'), lastSyncedAt: '2026-12-02T10:00:00Z' },
+    }
+
+    idbStore.set(syncConfigKey('v-casa'), config)
+    await migrateLocalStorageToEncrypted(localKey, [], ['v-casa'], () => null)
+    expect(idbStore.has(syncConfigKey('v-casa'))).toBe(false)
+
+    idbStore.set(syncConfigKey('v-casa'), config)
+    const extractable = await generateLocalDataKey(true)
+    await migrateLocalStorageToEncrypted(localKey, [], ['v-casa'], () => extractable)
+    expect(isEncryptedSyncConfigRecord(idbStore.get(syncConfigKey('v-casa')))).toBe(true)
   })
 })

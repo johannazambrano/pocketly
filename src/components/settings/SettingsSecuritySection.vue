@@ -41,6 +41,9 @@ const showEnablePassphrase = ref(false)
 const enablePin = ref('')
 const enableAutoLock = ref<AutoLockMinutes>(DEFAULT_AUTO_LOCK_MINUTES)
 const enableError = ref('')
+const enableMasterPassword = ref('')
+/** Con un account il blocco deve cifrare le chiavi dei vault: senza Master Password in memoria va richiesta. */
+const needsMasterPassword = computed(() => auth.accountVaults.length > 0 && !auth.hasMasterKey)
 const enableErrorId = useId()
 
 // --- Pannello biometria WebAuthn PRF ---------------------------------------
@@ -122,6 +125,7 @@ function clearEnableForm() {
   enableConfirm.value = ''
   showEnablePassphrase.value = false
   enablePin.value = ''
+  enableMasterPassword.value = ''
   enableError.value = ''
 }
 
@@ -184,6 +188,15 @@ async function handleEnable() {
 
   busy.value = true
   try {
+    if (needsMasterPassword.value) {
+      if (!auth.accountUser) await auth.refreshSession()
+      try {
+        await auth.unlockMasterKey(enableMasterPassword.value)
+      } catch {
+        enableError.value = t('settings.security.masterPasswordError')
+        return
+      }
+    }
     await auth.enableLocalLock({
       passphrase: enablePassphrase.value,
       pin: enablePin.value || null,
@@ -496,6 +509,21 @@ onBeforeUnmount(clearAllSecrets)
               </button>
             </div>
           </div>
+
+          <label v-if="needsMasterPassword" class="block space-y-1">
+            <span class="field-label block text-xs font-medium text-ink-3">
+              {{ t('settings.security.masterPasswordLabel') }}
+            </span>
+            <input
+              v-model="enableMasterPassword"
+              name="current-password"
+              type="password"
+              autocomplete="current-password"
+              class="field w-full border border-line-strong px-3 py-2 text-sm text-ink"
+              :disabled="busy || !cryptoAvailable"
+              @input="enableError = ''"
+            />
+          </label>
 
           <p class="rounded-lg border border-caution-line bg-caution-soft p-2.5 text-xs text-caution-strong">
             <i class="fa-solid fa-circle-info mr-1 text-caution-icon" aria-hidden="true"></i>

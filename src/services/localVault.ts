@@ -8,7 +8,7 @@ import * as idb from 'idb-keyval'
 import type { SyncState } from '@/services/sync/engine'
 import { base64ToBytes, bytesToBase64 } from '@/utils/base64'
 import { clonePlain } from '@/utils/clone'
-import { IV_BYTES, randomBytes } from './authCrypto'
+import { exportVaultDekRaw, importVaultDekRaw, IV_BYTES, randomBytes, toNonExtractableLocalDataKey } from './authCrypto'
 import { CryptoUnavailableError, isCryptoAvailable, type DerivedKey } from './backupCrypto'
 
 export const FINANCE_DATA_KEY = 'finance-data'
@@ -107,7 +107,7 @@ export interface AccountEncryptedSyncConfigRecord {
   format: typeof LOCAL_SYNC_CONFIG_FORMAT
   version: 1
   mode: 'account'
-  vaultDek: CryptoKey
+  /** La `vaultDEK` sta dentro `encrypted`: fuori, a app bloccata, basterebbe a decifrare il vault. */
   encrypted: EncryptedLocalRecord
 }
 
@@ -260,7 +260,11 @@ export async function encryptSyncConfig(
 ): Promise<EncryptedSyncConfigRecord> {
   const aad = syncConfigAad(vaultId)
   if (isAccountSyncConfig(config)) {
+    if (!config.vaultDek.extractable) {
+      throw new LocalVaultFormatError('vaultDEK must be extractable to be protected by the local lock')
+    }
     const sensitive = {
+      vaultDek: await exportVaultDekRaw(config.vaultDek),
       mode: 'account' as const,
       vaultId: config.vaultId,
       keyVersion: config.keyVersion,
@@ -270,7 +274,6 @@ export async function encryptSyncConfig(
       format: LOCAL_SYNC_CONFIG_FORMAT,
       version: 1,
       mode: 'account',
-      vaultDek: config.vaultDek,
       encrypted: await encryptLocalJson(sensitive, localKey, aad),
     }
   }
@@ -304,8 +307,7 @@ export async function decryptSyncConfig(
       typeof decrypted.vaultId !== 'string' ||
       !decrypted.vaultId ||
       typeof decrypted.keyVersion !== 'number' ||
-      typeof record.vaultDek !== 'object' ||
-      record.vaultDek === null
+      typeof decrypted.vaultDek !== 'string'
     ) {
       throw new LocalVaultFormatError('invalid decrypted account sync config payload')
     }
@@ -313,7 +315,8 @@ export async function decryptSyncConfig(
       mode: 'account',
       vaultId: decrypted.vaultId,
       keyVersion: decrypted.keyVersion,
-      vaultDek: record.vaultDek,
+      // Estraibile: a ogni salvataggio torna dentro la parte cifrata.
+      vaultDek: await importVaultDekRaw(decrypted.vaultDek, true),
       state: decrypted.state as unknown as SyncState,
     }
   }
@@ -376,9 +379,12 @@ export async function migrateLocalStorageToEncrypted(
   key: CryptoKey,
   extraEntries: [IDBValidKey, unknown][] = [],
   knownVaultIds: readonly string[] = [],
+  resolveVaultDek: (vaultId: string) => CryptoKey | null = () => null,
 ): Promise<void> {
   const { financeKeys, syncKeys } = await collectVaultStorageKeys(knownVaultIds)
   const entries: [IDBValidKey, unknown][] = []
+  /** Collegamenti account di cui nessuno può più dare la chiave: si rifanno al prossimo accesso. */
+  const dropped: string[] = []
 
   for (const fKey of financeKeys) {
     const rawFinance = await idb.get<unknown>(fKey)
@@ -399,7 +405,14 @@ export async function migrateLocalStorageToEncrypted(
     if (isEncryptedSyncConfigRecord(rawSync)) {
       await decryptSyncConfig(rawSync, key, vaultId)
     } else if (isPlainSyncConfig(rawSync)) {
-      entries.push([sKey, await encryptSyncConfig(rawSync, key, vaultId)])
+      if (!isAccountSyncConfig(rawSync)) {
+        entries.push([sKey, await encryptSyncConfig(rawSync, key, vaultId)])
+        continue
+      }
+      // Su disco la DEK non è estraibile: ne serve una copia riaperta con la Master Password.
+      const vaultDek = resolveVaultDek(rawSync.vaultId) ?? (rawSync.vaultDek.extractable ? rawSync.vaultDek : null)
+      if (vaultDek) entries.push([sKey, await encryptSyncConfig({ ...rawSync, vaultDek }, key, vaultId)])
+      else dropped.push(sKey)
     } else {
       throw new LocalVaultFormatError('unrecognized sync-config format during encryption migration')
     }
@@ -407,6 +420,7 @@ export async function migrateLocalStorageToEncrypted(
 
   entries.push(...extraEntries)
   await writeEntriesAtomically(entries)
+  for (const sKey of dropped) await idb.del(sKey)
 }
 
 export async function migrateLocalStorageToPlaintext(
@@ -431,7 +445,11 @@ export async function migrateLocalStorageToPlaintext(
     if (rawSync !== undefined && rawSync !== null && isEncryptedSyncConfigRecord(rawSync)) {
       const vaultId = vaultIdFromPrefixedKey(sKey, SYNC_CONFIG_KEY)
       const plainSync = await decryptSyncConfig(rawSync, key, vaultId)
-      entries.push([sKey, { ...plainSync, state: clonePlain(plainSync.state) }])
+      // Senza blocco la chiave torna su disco in forma non estraibile.
+      const plain = isAccountSyncConfig(plainSync)
+        ? { ...plainSync, vaultDek: await toNonExtractableLocalDataKey(plainSync.vaultDek) }
+        : plainSync
+      entries.push([sKey, { ...plain, state: clonePlain(plain.state) }])
     }
   }
 

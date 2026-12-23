@@ -444,6 +444,8 @@ const en: typeof it = {
       enableButton: 'Enable local lock',
       enabling: 'Enabling…',
       enableError: 'Could not enable local lock on this device.',
+      masterPasswordLabel: 'Account Master Password (needed to protect the vault keys)',
+      masterPasswordError: 'Master Password not verified: check it and make sure the server is reachable.',
       enabledToast: 'Local lock enabled and data encrypted on this device.',
       activeSummary: 'Local lock is active: data and sync settings are encrypted on this device.',
       privacyScreenHint: 'When moving the app to the background, an opaque cover hides amounts in the app switcher.',

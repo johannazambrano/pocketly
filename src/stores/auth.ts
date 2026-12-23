@@ -185,6 +185,7 @@ export const useAuthStore = defineStore('auth', () => {
   let accessToken: string | null = null
   let accessTokenExpiresAt = 0
   let masterEncKey: CryptoKey | null = null
+  /** Estraibili: col blocco locale vanno salvate dentro la parte cifrata. `masterEncKey` le riaprirebbe comunque. */
   const vaultDeks = new Map<string, CryptoKey>()
   const vaultKeyVersions = new Map<string, number>()
   let refreshInFlight: Promise<string | null> | null = null
@@ -241,7 +242,7 @@ export const useAuthStore = defineStore('auth', () => {
             encryptedPrivateKey: user.encryptedPrivateKey,
             username: user.username,
           },
-          { extractable: false },
+          { extractable: true },
         )
         vaultDeks.set(v.id, dek)
         vaultKeyVersions.set(v.id, v.keyVersion)
@@ -797,6 +798,8 @@ export const useAuthStore = defineStore('auth', () => {
     username?: string
     iterations?: number
   }): Promise<void> {
+    // Con un account le chiavi dei vault vanno cifrate dal blocco: per riaprirle serve la Master Password.
+    if (accountVaults.value.length > 0 && !masterEncKey) throw new MasterKeyLockedError()
     const masterKey = await generateLocalDataKey(true)
     const passphraseWrapper = await wrapKeyWithPassphrase(masterKey, options.passphrase, {
       iterations: options.iterations,
@@ -826,6 +829,7 @@ export const useAuthStore = defineStore('auth', () => {
       sessionKey,
       [[AUTH_LOCAL_CONFIG_KEY, clonePlain(nextConfig)]],
       knownIds,
+      (vaultId) => vaultDeks.get(vaultId) ?? null,
     )
     setLocalVaultKey(sessionKey)
     config.value = clonePlain(nextConfig)
@@ -984,13 +988,13 @@ export const useAuthStore = defineStore('auth', () => {
     const personalVault = session.vaults.find((v) => v.kind === 'personal') ?? session.vaults[0]
     let personalVaultDek: CryptoKey | null = null
     for (const v of session.vaults) {
-      const unwrapped = await unwrapVaultDek(v.wrappedDek, derived.masterEncKey, { extractable: false })
+      const unwrapped = await unwrapVaultDek(v.wrappedDek, derived.masterEncKey, { extractable: true })
       vaultDeks.set(v.id, unwrapped)
       vaultKeyVersions.set(v.id, v.keyVersion)
       if (personalVault && v.id === personalVault.id) personalVaultDek = unwrapped
     }
     if (!personalVaultDek) {
-      personalVaultDek = await toNonExtractableLocalDataKey(extractableDek)
+      personalVaultDek = extractableDek
     }
     applySessionPayload(session)
     serverAuthMode.value = 'accounts'
@@ -1095,7 +1099,7 @@ export const useAuthStore = defineStore('auth', () => {
               masterEncKey: newDerived.masterEncKey,
               privateKeyPkcs8: privBytes,
             },
-            { extractable: false },
+            { extractable: true },
           ),
         )
       }
@@ -1268,7 +1272,7 @@ export const useAuthStore = defineStore('auth', () => {
       const wrappedDek = await wrapVaultDekForSelf(extractableDek, privateKeyPkcs8, id)
       return runWithToken((token) => authApi.createVault(token, { id, name, kind: 'shared', wrappedDek }))
     })
-    vaultDeks.set(created.id, await toNonExtractableLocalDataKey(extractableDek))
+    vaultDeks.set(created.id, extractableDek)
     vaultKeyVersions.set(created.id, created.keyVersion)
     accountVaults.value = [...accountVaults.value, created]
     await persistVaultMeta(accountVaults.value, activeVaultId.value)
@@ -1361,7 +1365,7 @@ export const useAuthStore = defineStore('auth', () => {
     const accepted = await runWithToken((token) =>
       authApi.acceptVaultInvite(token, invite.vaultId, invite.id, { wrappedDek: rewrappedForMe }),
     )
-    vaultDeks.set(accepted.id, await toNonExtractableLocalDataKey(sharedDek))
+    vaultDeks.set(accepted.id, sharedDek)
     vaultKeyVersions.set(accepted.id, accepted.keyVersion)
     accountVaults.value = [...accountVaults.value.filter((v) => v.id !== accepted.id), accepted]
     await persistVaultMeta(accountVaults.value, activeVaultId.value)
@@ -1435,7 +1439,7 @@ export const useAuthStore = defineStore('auth', () => {
         if (!(err instanceof HttpApiError && err.code === 'sync_conflict') || attempt >= 3) throw err
       }
     }
-    const newRamDek = await toNonExtractableLocalDataKey(nextDekExtractable)
+    const newRamDek = nextDekExtractable
     vaultDeks.set(vaultId, newRamDek)
     vaultKeyVersions.set(vaultId, result.keyVersion)
     accountVaults.value = accountVaults.value.map((v) =>

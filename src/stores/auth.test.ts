@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   AuthUnlockError,
   computeSafetyFingerprint,
+  generateVaultDek,
   InvalidPinError,
   MAX_PIN_ATTEMPTS,
   MIN_KDF_ITERATIONS,
@@ -688,7 +689,8 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     expect(reg.recoveryKey.startsWith('PKLY-')).toBe(true)
     expect(auth.isAuthenticated).toBe(true)
     expect(auth.hasAccessToken).toBe(true)
-    expect(auth.getVaultDek('vault-personal-1')?.extractable).toBe(false)
+    // Estraibile per poterla salvare dentro il blocco locale: su disco non va mai così com'è
+    expect(auth.getVaultDek('vault-personal-1')?.extractable).toBe(true)
     // Nessun accessToken o Recovery Key salvati su IndexedDB
     for (const val of idbStore.values()) {
       expect(JSON.stringify(val)).not.toContain('tok-initial')
@@ -1553,5 +1555,54 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
         iterations: FAST_ITERATIONS,
       }),
     ).rejects.toBeInstanceOf(HttpAuthError)
+  })
+
+
+  it('il blocco locale non lascia su disco la chiave del vault', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const auth = useAuthStore()
+    await auth.init()
+    await auth.startUnlockedSession('it')
+    await auth.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    const key = syncConfigKey('vault-personal-1')
+    idbStore.set(key, {
+      mode: 'account',
+      vaultId: 'vault-personal-1',
+      keyVersion: 1,
+      // Come la salva `stores/sync.ts` senza blocco: non estraibile
+      vaultDek: await generateVaultDek(false),
+      state: { version: 1, base: createDefaultData('it'), lastSyncedAt: '2026-12-02T10:00:00Z' },
+    })
+
+    await auth.enableLocalLock({ passphrase: 'passphrase-sicura-1', iterations: FAST_ITERATIONS })
+
+    const record = idbStore.get(key) as Record<string, unknown>
+    expect(isEncryptedSyncConfigRecord(record)).toBe(true)
+    expect(Object.values(record).some((v) => v instanceof CryptoKey)).toBe(false)
+  })
+
+  it('attivare il blocco con un account richiede la Master Password se non è in memoria', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    await useAuthStore().registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    setActivePinia(createPinia())
+    const reloaded = useAuthStore()
+    await reloaded.refreshSession()
+
+    await expect(
+      reloaded.enableLocalLock({ passphrase: 'passphrase-sicura-1', iterations: FAST_ITERATIONS }),
+    ).rejects.toBeInstanceOf(MasterKeyLockedError)
+    expect(reloaded.localLockEnabled).toBe(false)
   })
 })
