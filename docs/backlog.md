@@ -40,6 +40,7 @@ collegamento, senza ripeterne il testo.
 | PKT-25 | Implementazione autenticazione Zero-Knowledge e blocco locale (da PKT-12) | da fare | media | libero |
 | PKT-26 | Blocco scroll e viewport delle modali su iPhone | fatto nel ramo, da unire | media | Jonny |
 | PKT-30 | Categoria e metodo dei moduli nuovi dai primi del menu | fatto nel ramo, da unire | media | Jonny |
+| PKT-31 | Campi importo: solo numeri | fatto nel ramo, da unire | media | Jonny |
 
 Stati possibili: `da fare`, `in corso`, `in attesa di …`, `idea da decidere`, `fatto nel ramo, da unire`, `fatto`, `annullato`.
 
@@ -439,3 +440,11 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Storia:**
   - 2026-12-16 aperta e implementata nel ramo `fix/menu-tag-primi-elenco` (Jonny): `defaultTags` in `finance.ts` con test; aggiornati `TransactionForm.vue`, `RecurringForm.vue`, `QuickExpenseForm.vue` e `componenti-e-viste.md`.
   - 2026-12-23 rinumerata da `PKT-29` (già usato dalla beta pubblica nel ramo di `PKT-25`; il commit `e0c2a37` riporta il vecchio numero). Anche il ripiego di `triggerQuickExpense` usa `defaultTags`, con test; corretta la voce `sortTagsByName` in `domain.md`.
+
+### PKT-31 — Campi importo: solo numeri
+- **Stato:** fatto nel ramo, da unire · **Priorità:** media · **Chi:** Jonny
+- **Perché:** nei campi in euro si potevano scrivere lettere e simboli (`inputmode="decimal"` sceglie solo la tastiera); l'errore compariva solo al salvataggio.
+- **Come:** direttiva `vAmountOnly` (`src/utils/amountField.ts`) su tutti i campi importo: cifre, un separatore e due decimali; una modifica non valida è rifiutata per intero.
+- **Fatto quando:** test e controlli verdi; provato a mano che lettere e simboli non entrano, da tastiera e incollando, su PC e telefono.
+- **Storia:**
+  - 2026-12-23 aperta e implementata nel ramo `fix/importi-solo-numeri` (Jonny); prima prova a mano riuscita.

@@ -3,6 +3,7 @@ import { computed, reactive, watch } from 'vue'
 import { useFinanceStore } from '@/stores/finance'
 import { useFormat } from '@/i18n'
 import { ESTIMATE_MONTHS } from '@/domain/calculations'
+import { vAmountOnly } from '@/utils/amountField'
 import { toCents } from '@/utils/money'
 import PageHeader from '@/components/PageHeader.vue'
 
@@ -60,7 +61,7 @@ function addSimulation() {
           <form class="space-y-2" @submit.prevent="addSimulation">
             <input v-model="sim.name" required maxlength="80" :placeholder="t('forecast.simNamePlaceholder')" class="field" />
             <div class="grid grid-cols-2 gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-              <input v-model="sim.amount" required inputmode="decimal" placeholder="0,00" class="field" />
+              <input v-amount-only v-model="sim.amount" required inputmode="decimal" placeholder="0,00" class="field" />
               <select v-model.number="sim.month" class="field" :aria-label="t('common.month')">
                 <option v-for="m in simMonths" :key="m" :value="m">{{ month(m) }}</option>
               </select>

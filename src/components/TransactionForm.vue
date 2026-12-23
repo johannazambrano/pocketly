@@ -14,6 +14,7 @@ import TagInput from './TagInput.vue'
 import SubmitButton from './SubmitButton.vue'
 import FieldError from './FieldError.vue'
 import { useFormErrors } from '@/composables/useFormErrors'
+import { vAmountOnly } from '@/utils/amountField'
 
 /** `deletable`: modifica di una voce esistente da una pagina che sa eliminarla; mostra "Elimina" ed emette `delete`. */
 const props = defineProps<{
@@ -186,7 +187,7 @@ function submit() {
 
       <label class="block">
         <span class="field-label">{{ t('common.amount') }}</span>
-        <input v-model="form.amount" v-bind="fe.attrs('amount')" inputmode="decimal" autocomplete="off" class="field field-amount" placeholder="0,00" />
+        <input v-amount-only v-model="form.amount" v-bind="fe.attrs('amount')" inputmode="decimal" autocomplete="off" class="field field-amount" placeholder="0,00" />
         <FieldError :id="fe.errorId('amount')" :message="fe.errors.amount" />
       </label>
       <label class="block">

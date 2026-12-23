@@ -17,6 +17,7 @@ import {
 } from '@/domain/savings'
 import type { SavedGoal } from '@/domain/savings'
 import { parseIsoDate } from '@/utils/dates'
+import { vAmountOnly } from '@/utils/amountField'
 import { toCents } from '@/utils/money'
 import BudgetBar from '@/components/BudgetBar.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -374,7 +375,7 @@ function onDeleteFromForm() {
               <span class="truncate">{{ c.name }}</span>
             </span>
             <span class="flex shrink-0 items-center gap-1.5 text-ink-4">
-              <input
+              <input v-amount-only
                 :value="limitText(c.id)"
                 inputmode="decimal"
                 placeholder="—"

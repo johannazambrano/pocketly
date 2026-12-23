@@ -11,6 +11,7 @@ import TagInput from './TagInput.vue'
 import SubmitButton from './SubmitButton.vue'
 import FieldError from './FieldError.vue'
 import { useFormErrors } from '@/composables/useFormErrors'
+import { vAmountOnly } from '@/utils/amountField'
 
 const props = defineProps<{ open: boolean; item?: QuickExpense | null; deletable?: boolean }>()
 const emit = defineEmits<{ close: []; delete: [] }>()
@@ -93,7 +94,7 @@ function submit() {
       </label>
       <label class="block">
         <span class="field-label">{{ t('quickExpenses.amountOptional') }}</span>
-        <input
+        <input v-amount-only
           v-model="form.amount"
           v-bind="fe.attrs('amount')"
           :aria-describedby="fe.errors.amount ? `${fe.errorId('amount')} ${amountHintId}` : amountHintId"
