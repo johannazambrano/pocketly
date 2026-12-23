@@ -1053,7 +1053,13 @@ export const useAuthStore = defineStore('auth', () => {
       input.iterations ?? LOCAL_KDF_ITERATIONS,
     )
 
-    const privBytes = await decryptUserPrivateKey(user.encryptedPrivateKey, currentDerived.masterEncKey, user.username)
+    let privBytes: Uint8Array<ArrayBuffer>
+    try {
+      privBytes = await decryptUserPrivateKey(user.encryptedPrivateKey, currentDerived.masterEncKey, user.username)
+    } catch (err) {
+      if (err instanceof AuthUnlockError) throw new HttpAuthError()
+      throw err
+    }
     const vaults = await runWithToken((token) => authApi.listVaults(token))
     const nextVaultDeks: Record<string, string> = {}
     const nextRamDeks = new Map<string, CryptoKey>()

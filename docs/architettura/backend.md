@@ -72,6 +72,8 @@ Tutti gli endpoint risiedono sotto il prefisso `/api/`. Il backend opera in moda
 | `GET` / `PUT` | `/api/sync` *(legacy)* | Bearer legacy | Attivo in `authMode: "legacy"`; risponde `410 Gone` in modalità `accounts` |
 | `GET` / `PUT` / `POST` / `DELETE` | `/api/push/*` *(legacy)* | Bearer legacy | Attivo in `authMode: "legacy"`; risponde `410 Gone` in modalità `accounts` |
 
+Gli errori delle API account hanno la forma `{ "error": "<codice>", "message": "<testo>" }`: il client (`parseErrorResponse`) decide in base al codice, mai al testo.
+
 ---
 
 ## 3. Persistenza SQLite WAL e Migrazione Legacy (`PKT-25.4`)

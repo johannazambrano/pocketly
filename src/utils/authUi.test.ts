@@ -51,6 +51,9 @@ describe('authUi', () => {
     expect(mapAccountError(new HttpApiError(409, 'username already exists', 'username_taken'))).toBe('usernameTaken')
     expect(mapAccountError(new HttpApiError(400, 'invalid invite', 'invalid_invite'))).toBe('invalidInvite')
     expect(mapAccountError(new HttpApiError(400, 'invalid reset token', 'invalid_reset_token'))).toBe('invalidResetToken')
+    expect(mapAccountError(new HttpApiError(409, 'x', 'already_member'))).toBe('alreadyMember')
+    expect(mapAccountError(new HttpApiError(409, 'pending invite already exists', 'invite_already_pending'))).toBe('invitePending')
+    expect(mapAccountError(new HttpApiError(409, 'invite is no longer pending', 'invite_not_pending'))).toBe('invalidInvite')
     expect(mapAccountError(new Error('other'))).toBe('unknown')
   })
 

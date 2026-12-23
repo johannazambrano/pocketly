@@ -1059,6 +1059,8 @@ const en: typeof it = {
       forbidden: 'This account is not permitted to perform that action.',
       invalidInvite: 'Invite code is invalid, expired or already used.',
       usernameTaken: 'This username is already registered.',
+      alreadyMember: 'This person is already a member of the vault.',
+      invitePending: 'An invite for this person is already pending.',
       invalidResetToken: 'Reset token is invalid or expired.',
       invalidRecoveryKey: 'Recovery Key is invalid or does not match this account.',
       weakPassword: 'Master Password does not meet the minimum security requirements.',

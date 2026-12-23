@@ -78,7 +78,7 @@ describe('auth/api e trasporto autenticato', () => {
       [403, { error: 'admin required' }, HttpForbiddenError],
       [410, { error: 'legacy sync retired' }, HttpGoneError],
       [429, { error: 'slow down' }, HttpBlockedError],
-      [409, { error: 'username already exists', code: 'username_taken' }, HttpApiError],
+      [409, { error: 'username_taken', message: 'username already exists' }, HttpApiError],
     ]
 
     for (const [status, body, ErrClass] of statuses) {
@@ -86,6 +86,17 @@ describe('auth/api e trasporto autenticato', () => {
       const api = createAuthApi()
       await expect(api.getKdfParams('jonny')).rejects.toBeInstanceOf(ErrClass)
     }
+  })
+
+  it('legge il codice da `error` e il testo da `message`, come li manda il server', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ error: 'already_member', message: 'user is already a vault member' }, 409)),
+    )
+    await expect(createAuthApi().getKdfParams('jonny')).rejects.toMatchObject({
+      code: 'already_member',
+      message: 'user is already a vault member',
+    })
   })
 
   it('esegue refresh trasparente su 401 una sola volta e fallisce subito offline senza chiamare refresh', async () => {

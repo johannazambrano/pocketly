@@ -1511,4 +1511,24 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     expect(dek).not.toBeNull()
     await expect(decryptWithVaultDek(sealed, dek!, shared.id)).resolves.toBe('dati di famiglia')
   })
+
+
+  it('una Master Password attuale errata nel cambio password non parla di Recovery Key', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const auth = useAuthStore()
+    await auth.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    await expect(
+      auth.changeAccountPassword({
+        currentPassword: 'Password-Errata-99!',
+        newPassword: 'Nuova-Chiave-99!',
+        iterations: FAST_ITERATIONS,
+      }),
+    ).rejects.toBeInstanceOf(HttpAuthError)
+  })
 })

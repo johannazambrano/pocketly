@@ -27,6 +27,8 @@ export type AccountErrorKey =
   | 'offline'
   | 'forbidden'
   | 'invalidInvite'
+  | 'alreadyMember'
+  | 'invitePending'
   | 'usernameTaken'
   | 'invalidResetToken'
   | 'invalidRecoveryKey'
@@ -91,13 +93,11 @@ export function mapAccountError(err: unknown): AccountErrorKey {
   if (err instanceof AuthUnlockError || err instanceof AuthCryptoFormatError) return 'invalidRecoveryKey'
   if (err instanceof HttpApiError) {
     if (err.code === 'username_taken') return 'usernameTaken'
-    if (err.code === 'invalid_invite') return 'invalidInvite'
+    if (err.code === 'invalid_invite' || err.code === 'invite_not_pending') return 'invalidInvite'
+    if (err.code === 'already_member') return 'alreadyMember'
+    if (err.code === 'invite_already_pending') return 'invitePending'
     if (err.code === 'invalid_reset_token') return 'invalidResetToken'
-    const msg = err.message.toLowerCase()
-    if (msg.includes('invite')) return 'invalidInvite'
-    if (msg.includes('username already')) return 'usernameTaken'
-    if (msg.includes('reset')) return 'invalidResetToken'
-    if (msg.includes('credentials') || msg.includes('password')) return 'invalidCredentials'
+    if (err.code === 'invalid_credentials') return 'invalidCredentials'
   }
   return 'unknown'
 }

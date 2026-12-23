@@ -1057,6 +1057,8 @@ export default {
       forbidden: 'Operazione non consentita per questo account.',
       invalidInvite: 'Codice invito non valido, scaduto o già utilizzato.',
       usernameTaken: 'Questo nome utente è già registrato.',
+      alreadyMember: 'Questa persona fa già parte dell’archivio.',
+      invitePending: 'C’è già un invito in attesa per questa persona.',
       invalidResetToken: 'Token di reset non valido o scaduto.',
       invalidRecoveryKey: 'Recovery Key non valida o non corrispondente a questo account.',
       weakPassword: 'La Master Password non soddisfa i requisiti minimi di sicurezza.',

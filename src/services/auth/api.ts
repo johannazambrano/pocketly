@@ -257,9 +257,13 @@ async function parseErrorResponse(res: Response): Promise<never> {
   let errorMsg = `status ${res.status}`
   let code: string | undefined
   try {
-    const body = (await res.json()) as { error?: unknown; code?: unknown }
-    if (typeof body.error === 'string' && body.error) errorMsg = body.error
-    if (typeof body.code === 'string' && body.code) code = body.code
+    // Il server manda `{ error: <codice>, message: <testo> }`; le risposte più semplici hanno solo `error`.
+    const body = (await res.json()) as { error?: unknown; message?: unknown }
+    if (typeof body.error === 'string' && body.error) {
+      errorMsg = body.error
+      if (/^[a-z_]+$/.test(body.error)) code = body.error
+    }
+    if (typeof body.message === 'string' && body.message) errorMsg = body.message
   } catch {
     // Corpo non JSON: si mantiene il messaggio di stato HTTP.
   }
