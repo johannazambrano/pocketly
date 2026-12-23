@@ -2,6 +2,7 @@
  * Client REST per le API account v2 (`/api/auth/*`, `/api/sessions/*`, `/api/admin/*`, `/api/vaults/*`)
  * costruito sopra `services/http.ts` con `credentials: 'same-origin'` e protezione CSRF `X-Pocketly-Client: 1`.
  */
+import type { EncryptedBackupV2 } from '@/services/backupCrypto'
 import {
   createHttpClient,
   HttpApiError,
@@ -249,7 +250,12 @@ export interface AuthApi {
     accessToken: string,
     vaultId: string,
     userId: string,
-    payload: { expectedKeyVersion: number; memberDeks: Record<string, string> },
+    payload: {
+      expectedKeyVersion: number
+      memberDeks: Record<string, string>
+      /** Dati del vault ricifrati con la nuova chiave: obbligatori se il server ne ha. */
+      snapshot?: { baseVersion: number; payload: EncryptedBackupV2 }
+    },
   ): Promise<RemoveVaultMemberResult>
 }
 

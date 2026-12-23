@@ -286,6 +286,58 @@ class Database:
         except OSError:
             pass
 
+    def save_sync_unlocked(
+        self,
+        conn: sqlite3.Connection,
+        vault_id: str,
+        base_version: int,
+        payload_json: str,
+        history_keep: int = HISTORY_KEEP,
+    ) -> tuple[bool, int]:
+        """Salva lo snapshot di un vault dentro la transazione di chi chiama. Vedi `Store.save`."""
+        row = conn.execute(
+            'SELECT version, payload_json FROM sync_state WHERE vault_id = ?',
+            (vault_id,),
+        ).fetchone()
+        current_version = int(row['version']) if row is not None else 0
+        if base_version != current_version:
+            return False, current_version
+
+        self._ensure_vault_unlocked(conn, vault_id)
+        if row is not None:
+            # La versione precedente resta nello storico del vault: è un blob cifrato recuperabile in emergenza.
+            conn.execute(
+                'INSERT OR REPLACE INTO sync_history(vault_id, version, payload_json) VALUES (?, ?, ?)',
+                (vault_id, current_version, row['payload_json']),
+            )
+            conn.execute(
+                """
+                DELETE FROM sync_history
+                WHERE vault_id = ?
+                  AND version NOT IN (
+                    SELECT version FROM sync_history
+                    WHERE vault_id = ?
+                    ORDER BY version DESC
+                    LIMIT ?
+                  )
+                """,
+                (vault_id, vault_id, history_keep),
+            )
+
+        new_version = current_version + 1
+        conn.execute(
+            """
+            INSERT INTO sync_state(vault_id, version, updated_at, payload_json)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(vault_id) DO UPDATE SET
+                version = excluded.version,
+                updated_at = excluded.updated_at,
+                payload_json = excluded.payload_json
+            """,
+            (vault_id, new_version, utc_now_iso(), payload_json),
+        )
+        return True, new_version
+
     @staticmethod
     def _ensure_vault_unlocked(
         conn: sqlite3.Connection,

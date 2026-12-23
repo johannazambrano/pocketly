@@ -60,13 +60,17 @@ import {
   type Pbkdf2KeyWrapper,
   type WebAuthnPrfEnvInput,
   type WebAuthnPrfKeyWrapper,
+  AuthCryptoFormatError,
 } from '@/services/authCrypto'
 import {
   createAuthenticatedHttpClient,
+  HttpApiError,
   HttpAuthError,
   HttpUnreachableError,
   type HttpCall,
 } from '@/services/http'
+import { createVaultSyncApi } from '@/services/sync/api'
+import { decryptWithVaultDek, encryptWithVaultDek, isEncryptedBackupV2 } from '@/services/backupCrypto'
 import {
   ACTIVE_VAULT_ID_KEY,
   clearLocalVaultKey,
@@ -1369,38 +1373,67 @@ export const useAuthStore = defineStore('auth', () => {
   const revokeVaultInvite = (vaultId: string, inviteId: string): Promise<void> =>
     runWithToken((token) => authApi.revokeVaultInvite(token, vaultId, inviteId))
 
+  /** La `vaultDEK` in uso sul server, riaprendo l'elenco se quella in RAM è di una rotazione precedente. */
+  async function requireVaultDek(vaultId: string, keyVersion: number): Promise<CryptoKey> {
+    if (vaultKeyVersions.get(vaultId) !== keyVersion) await refreshVaults()
+    const dek = vaultDeks.get(vaultId)
+    if (!dek || vaultKeyVersions.get(vaultId) !== keyVersion) throw new MasterKeyLockedError()
+    return dek
+  }
+
+  /** I dati del vault sul server, ricifrati con la nuova chiave. `undefined` se il server non ne ha. */
+  async function resealVaultSnapshot(vaultId: string, keyVersion: number, nextDek: CryptoKey) {
+    const current = await createVaultSyncApi(vaultId, authenticatedCall).pull(null)
+    if (!current.changed || !current.payload) return undefined
+    if (!isEncryptedBackupV2(current.payload)) throw new AuthCryptoFormatError('unexpected vault payload')
+    const plain = await decryptWithVaultDek(current.payload, await requireVaultDek(vaultId, keyVersion), vaultId)
+    const payload = await encryptWithVaultDek(plain, nextDek, vaultId, { keyVersion: keyVersion + 1, compress: true })
+    return { baseVersion: current.version, payload }
+  }
+
   async function removeMemberAndRotateVaultKey(vaultId: string, targetUserId: string): Promise<RemoveVaultMemberResult> {
     const user = accountUser.value
     if (!user) throw new HttpAuthError()
     if (!masterEncKey) throw new MasterKeyLockedError()
-    const membersInfo = await listVaultMembers(vaultId)
-    if (membersInfo.vault.kind !== 'shared') {
-      throw new Error('cannot rotate personal vault')
-    }
-    const remainingMembers = membersInfo.members.filter((m) => m.userId !== targetUserId)
     const nextDekExtractable = await generateVaultDek(true)
-    const memberDeks: Record<string, string> = {}
-    for (const member of remainingMembers) {
-      if (member.userId === user.id) {
-        memberDeks[member.userId] = await withOwnPrivateKey((pkcs8) =>
-          wrapVaultDekForSelf(nextDekExtractable, pkcs8, vaultId),
+    let result: RemoveVaultMemberResult
+    for (let attempt = 1; ; attempt++) {
+      const membersInfo = await listVaultMembers(vaultId)
+      if (membersInfo.vault.kind !== 'shared') {
+        throw new Error('cannot rotate personal vault')
+      }
+      const remainingMembers = membersInfo.members.filter((m) => m.userId !== targetUserId)
+      const memberDeks: Record<string, string> = {}
+      for (const member of remainingMembers) {
+        if (member.userId === user.id) {
+          memberDeks[member.userId] = await withOwnPrivateKey((pkcs8) =>
+            wrapVaultDekForSelf(nextDekExtractable, pkcs8, vaultId),
+          )
+        } else {
+          const { ephemeralPub, wrappedDek } = await wrapVaultDekForRecipient(
+            nextDekExtractable,
+            member.publicKey,
+            vaultId,
+          )
+          memberDeks[member.userId] = encodeEcdhWrappedDek(ephemeralPub, wrappedDek)
+        }
+      }
+
+      const snapshot = await resealVaultSnapshot(vaultId, membersInfo.vault.keyVersion, nextDekExtractable)
+      try {
+        result = await runWithToken((token) =>
+          authApi.removeVaultMember(token, vaultId, targetUserId, {
+            expectedKeyVersion: membersInfo.vault.keyVersion,
+            memberDeks,
+            snapshot,
+          }),
         )
-      } else {
-        const { ephemeralPub, wrappedDek } = await wrapVaultDekForRecipient(
-          nextDekExtractable,
-          member.publicKey,
-          vaultId,
-        )
-        memberDeks[member.userId] = encodeEcdhWrappedDek(ephemeralPub, wrappedDek)
+        break
+      } catch (err) {
+        // Qualcuno ha scritto nel frattempo: si riscaricano i dati e si ricifrano.
+        if (!(err instanceof HttpApiError && err.code === 'sync_conflict') || attempt >= 3) throw err
       }
     }
-
-    const result = await runWithToken((token) =>
-      authApi.removeVaultMember(token, vaultId, targetUserId, {
-        expectedKeyVersion: membersInfo.vault.keyVersion,
-        memberDeks,
-      }),
-    )
     const newRamDek = await toNonExtractableLocalDataKey(nextDekExtractable)
     vaultDeks.set(vaultId, newRamDek)
     vaultKeyVersions.set(vaultId, result.keyVersion)

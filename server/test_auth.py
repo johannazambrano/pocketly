@@ -877,6 +877,15 @@ class AuthApiV2Test(unittest.TestCase):
         bob_uid = bob['body']['user']['id']
         carol_uid = carol['body']['user']['id']
 
+        # Rimozione e revoca rispondono solo a DELETE: gli altri metodi non toccano nulla
+        for method in ('GET', 'PUT', 'POST'):
+            for url in (
+                f'/api/vaults/{shared_id}/members/{bob_uid}',
+                f'/api/vaults/{shared_id}/invites/{inv_dave["invite"]["id"]}',
+            ):
+                body = None if method == 'GET' else {'expectedKeyVersion': 1, 'memberDeks': {alice_uid: 'a', carol_uid: 'c'}}
+                self.assertEqual(self.request(method, url, body, headers=alice_hdr)[0], 404, (method, url))
+
         self.assertEqual(
             self.request(
                 'DELETE',
@@ -905,16 +914,32 @@ class AuthApiV2Test(unittest.TestCase):
             400,
         )
 
+        # Con dati già sul server la rotazione deve portare la copia ricifrata, nella stessa transazione
+        v1 = {'format': 'pocketly-encrypted-backup', 'version': 2, 'iv': 'aXY=', 'data': 'b2xk', 'keyVersion': 1}
+        v2 = {**v1, 'data': 'bmV3', 'keyVersion': 2}
+        sync_url = f'/api/vaults/{shared_id}/sync'
+        self.assertEqual(self.request('PUT', sync_url, {'baseVersion': 1, 'payload': v1}, headers=alice_hdr)[0], 200)
+        removal = {
+            'expectedKeyVersion': 1,
+            'memberDeks': {alice_uid: 'alice-dek-v2', carol_uid: 'carol-ecdh-dek-v2'},
+        }
+        member_url = f'/api/vaults/{shared_id}/members/{bob_uid}'
+        self.assertEqual(self.request('DELETE', member_url, removal, headers=alice_hdr)[0], 400)
+        for bad in (v1, {'format': 'x'}):
+            body = {**removal, 'snapshot': {'baseVersion': 2, 'payload': bad}}
+            self.assertEqual(self.request('DELETE', member_url, body, headers=alice_hdr)[0], 400)
+        st_old, old_body, _ = self.request(
+            'DELETE', member_url, {**removal, 'snapshot': {'baseVersion': 1, 'payload': v2}}, headers=alice_hdr
+        )
+        self.assertEqual((st_old, old_body['error']), (409, 'sync_conflict'))
+        self.assertEqual(self.request('GET', sync_url, headers=bob_hdr)[1]['payload'], v1)
+
         st_del, del_body, _ = self.request(
-            'DELETE',
-            f'/api/vaults/{shared_id}/members/{bob_uid}',
-            {
-                'expectedKeyVersion': 1,
-                'memberDeks': {alice_uid: 'alice-dek-v2', carol_uid: 'carol-ecdh-dek-v2'},
-            },
-            headers=alice_hdr,
+            'DELETE', member_url, {**removal, 'snapshot': {'baseVersion': 2, 'payload': v2}}, headers=alice_hdr
         )
         self.assertEqual(st_del, 200, del_body)
+        _, after, _ = self.request('GET', sync_url, headers=carol_hdr)
+        self.assertEqual((after['version'], after['payload']), (3, v2))
         self.assertEqual(del_body['keyVersion'], 2)
 
         # Bob subito bloccato (403) su sync, push/config, members; sua push subscription rimossa
@@ -957,11 +982,11 @@ class AuthApiV2Test(unittest.TestCase):
         st_v2_put, v2_put_body, _ = self.request(
             'PUT',
             f'/api/vaults/{shared_id}/sync',
-            {'baseVersion': 1, 'payload': payload_v2_rotated},
+            {'baseVersion': 3, 'payload': payload_v2_rotated},
             headers=alice_hdr,
         )
         self.assertEqual(st_v2_put, 200)
-        self.assertEqual(v2_put_body['version'], 2)
+        self.assertEqual(v2_put_body['version'], 4)
 
 
 if __name__ == '__main__':

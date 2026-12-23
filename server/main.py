@@ -117,6 +117,12 @@ MAX_FAILURES = 10
 FAILURE_WINDOW_SECONDS = 15 * 60
 
 
+class KeyVersionMismatch(Exception):
+    def __init__(self, key_version: int):
+        super().__init__('vault key version mismatch')
+        self.key_version = key_version
+
+
 class Store:
     """Dati di sincronizzazione cifrati e storico versioni su SQLite WAL, isolati per `vault_id`."""
 
@@ -142,56 +148,29 @@ class Store:
             'payload': json.loads(row['payload_json']),
         }
 
-    def save(self, base_version: int, payload: dict, vault_id: Optional[str] = None) -> tuple[bool, int]:
-        """Salva se `base_version` è l'ultima per il vault. Restituisce (salvato, versione attuale)."""
+    def save(
+        self,
+        base_version: int,
+        payload: dict,
+        vault_id: Optional[str] = None,
+        enforce_key_version: bool = False,
+    ) -> tuple[bool, int]:
+        """
+        Salva se `base_version` è l'ultima per il vault. Restituisce (salvato, versione attuale).
+        Con `enforce_key_version` rifiuta i dati cifrati con una chiave ruotata (`KeyVersionMismatch`): il
+        controllo sta nella stessa transazione della scrittura, così una rotazione non può infilarsi in mezzo.
+        """
         vid = vault_id or self.default_vault_id
         payload_json = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
         with self.db.transaction() as conn:
-            row = conn.execute(
-                'SELECT version, payload_json FROM sync_state WHERE vault_id = ?',
-                (vid,),
-            ).fetchone()
-            current_version = int(row['version']) if row is not None else 0
-            if base_version != current_version:
-                return False, current_version
-
-            self.db._ensure_vault_unlocked(conn, vid)
-            if row is not None:
-                # La versione precedente resta nello storico del vault: è un blob cifrato recuperabile in emergenza.
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO sync_history(vault_id, version, payload_json)
-                    VALUES (?, ?, ?)
-                    """,
-                    (vid, current_version, row['payload_json']),
-                )
-                conn.execute(
-                    """
-                    DELETE FROM sync_history
-                    WHERE vault_id = ?
-                      AND version NOT IN (
-                        SELECT version FROM sync_history
-                        WHERE vault_id = ?
-                        ORDER BY version DESC
-                        LIMIT ?
-                      )
-                    """,
-                    (vid, vid, HISTORY_KEEP),
-                )
-
-            new_version = current_version + 1
-            conn.execute(
-                """
-                INSERT INTO sync_state(vault_id, version, updated_at, payload_json)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(vault_id) DO UPDATE SET
-                    version = excluded.version,
-                    updated_at = excluded.updated_at,
-                    payload_json = excluded.payload_json
-                """,
-                (vid, new_version, utc_now_iso(), payload_json),
-            )
-            return True, new_version
+            if enforce_key_version and payload.get('version') == 2:
+                row = conn.execute('SELECT key_version FROM vaults WHERE id = ?', (vid,)).fetchone()
+                if row is not None:
+                    expected = int(row['key_version'])
+                    sent = payload.get('keyVersion')
+                    if (sent is not None and sent != expected) or (expected > 1 and sent is None):
+                        raise KeyVersionMismatch(expected)
+            return self.db.save_sync_unlocked(conn, vid, base_version, payload_json, HISTORY_KEEP)
 
     def history_versions(self, vault_id: Optional[str] = None) -> list[int]:
         vid = vault_id or self.default_vault_id
@@ -914,18 +893,16 @@ def make_handler(
             if not isinstance(base, int) or isinstance(base, bool) or not valid_payload(payload):
                 self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid body'})
                 return
-            if vault_id is not None and expected_key_version is not None:
-                payload_kv = payload.get('keyVersion')
-                if payload.get('version') == 2 and (
-                    (payload_kv is not None and payload_kv != expected_key_version)
-                    or (expected_key_version > 1 and payload_kv is None)
-                ):
-                    self.send_json(
-                        HTTPStatus.CONFLICT,
-                        {'error': 'key_version_mismatch', 'keyVersion': expected_key_version},
-                    )
-                    return
-            saved, version = store.save(base, payload, vault_id=vault_id)
+            try:
+                saved, version = store.save(
+                    base,
+                    payload,
+                    vault_id=vault_id,
+                    enforce_key_version=vault_id is not None and expected_key_version is not None,
+                )
+            except KeyVersionMismatch as e:
+                self.send_json(HTTPStatus.CONFLICT, {'error': 'key_version_mismatch', 'keyVersion': e.key_version})
+                return
             self.send_json(HTTPStatus.OK if saved else HTTPStatus.CONFLICT, {'version': version})
 
         def _handle_push_subscription_put(
@@ -1046,38 +1023,6 @@ def make_handler(
                 )
                 return
 
-            vault_member_match = _VAULT_MEMBER_ITEM_RE.match(path)
-            if vault_member_match:
-                claims = self.require_bearer()
-                if claims is None:
-                    return
-                body = self.read_json_body()
-                if body is None:
-                    return
-                result = resolved_auth.remove_vault_member(
-                    owner_id=claims.user_id,
-                    vault_id=vault_member_match.group(1),
-                    target_user_id=vault_member_match.group(2),
-                    expected_key_version=body.get('expectedKeyVersion'),
-                    member_deks=body.get('memberDeks'),
-                )
-                self.send_json(HTTPStatus.OK, result)
-                return
-
-            vault_invite_item_match = _VAULT_INVITE_ITEM_RE.match(path)
-            if vault_invite_item_match:
-                claims = self.require_bearer()
-                if claims is None:
-                    return
-                resolved_auth.dismiss_vault_invite(
-                    claims.user_id,
-                    vault_invite_item_match.group(1),
-                    vault_invite_item_match.group(2),
-                    action='revoke',
-                )
-                self.send_json(HTTPStatus.OK, {'ok': True})
-                return
-
             vault_match = _VAULT_ROUTE_RE.match(path)
             if vault_match:
                 vault_id, sub_route = vault_match.group(1), vault_match.group(2)
@@ -1111,38 +1056,6 @@ def make_handler(
                 if not self.authorized():
                     return
                 self._handle_push_schedule_put()
-                return
-
-            vault_member_match = _VAULT_MEMBER_ITEM_RE.match(path)
-            if vault_member_match:
-                claims = self.require_bearer()
-                if claims is None:
-                    return
-                body = self.read_json_body()
-                if body is None:
-                    return
-                result = resolved_auth.remove_vault_member(
-                    owner_id=claims.user_id,
-                    vault_id=vault_member_match.group(1),
-                    target_user_id=vault_member_match.group(2),
-                    expected_key_version=body.get('expectedKeyVersion'),
-                    member_deks=body.get('memberDeks'),
-                )
-                self.send_json(HTTPStatus.OK, result)
-                return
-
-            vault_invite_item_match = _VAULT_INVITE_ITEM_RE.match(path)
-            if vault_invite_item_match:
-                claims = self.require_bearer()
-                if claims is None:
-                    return
-                resolved_auth.dismiss_vault_invite(
-                    claims.user_id,
-                    vault_invite_item_match.group(1),
-                    vault_invite_item_match.group(2),
-                    action='revoke',
-                )
-                self.send_json(HTTPStatus.OK, {'ok': True})
                 return
 
             vault_match = _VAULT_ROUTE_RE.match(path)
@@ -1450,38 +1363,6 @@ def make_handler(
                 self.send_json(HTTPStatus.OK, {'ok': True})
                 return
 
-            vault_member_match = _VAULT_MEMBER_ITEM_RE.match(path)
-            if vault_member_match:
-                claims = self.require_bearer()
-                if claims is None:
-                    return
-                body = self.read_json_body()
-                if body is None:
-                    return
-                result = resolved_auth.remove_vault_member(
-                    owner_id=claims.user_id,
-                    vault_id=vault_member_match.group(1),
-                    target_user_id=vault_member_match.group(2),
-                    expected_key_version=body.get('expectedKeyVersion'),
-                    member_deks=body.get('memberDeks'),
-                )
-                self.send_json(HTTPStatus.OK, result)
-                return
-
-            vault_invite_item_match = _VAULT_INVITE_ITEM_RE.match(path)
-            if vault_invite_item_match:
-                claims = self.require_bearer()
-                if claims is None:
-                    return
-                resolved_auth.dismiss_vault_invite(
-                    claims.user_id,
-                    vault_invite_item_match.group(1),
-                    vault_invite_item_match.group(2),
-                    action='revoke',
-                )
-                self.send_json(HTTPStatus.OK, {'ok': True})
-                return
-
             vault_match = _VAULT_ROUTE_RE.match(path)
             if vault_match:
                 vault_id, sub_route = vault_match.group(1), vault_match.group(2)
@@ -1542,12 +1423,21 @@ def make_handler(
                 body = self.read_json_body()
                 if body is None:
                     return
+                snapshot = body.get('snapshot')
+                if snapshot is not None and not (
+                    isinstance(snapshot, dict)
+                    and isinstance(snapshot.get('baseVersion'), int)
+                    and valid_payload(snapshot.get('payload'))
+                ):
+                    self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid_request', 'message': 'invalid snapshot'})
+                    return
                 result = resolved_auth.remove_vault_member(
                     owner_id=claims.user_id,
                     vault_id=vault_member_match.group(1),
                     target_user_id=vault_member_match.group(2),
                     expected_key_version=body.get('expectedKeyVersion'),
                     member_deks=body.get('memberDeks'),
+                    snapshot=snapshot,
                 )
                 self.send_json(HTTPStatus.OK, result)
                 return

@@ -1031,6 +1031,7 @@ class AuthService:
         *,
         expected_key_version: object,
         member_deks: object,
+        snapshot: Optional[dict] = None,
     ) -> dict:
         if not valid_vault_id(vault_id):
             raise ValidationError('invalid vaultId')
@@ -1096,6 +1097,18 @@ class AuthService:
             )
 
             next_key_version = expected_key_version + 1
+            # I dati sul server vanno ricifrati insieme alla chiave: senza, chi entra dopo non li aprirebbe.
+            if snapshot is None:
+                if conn.execute('SELECT 1 FROM sync_state WHERE vault_id = ?', (vault_id,)).fetchone() is not None:
+                    raise ValidationError('snapshot required to rotate a vault with data')
+            else:
+                payload = snapshot['payload']
+                if payload.get('version') != 2 or payload.get('keyVersion') != next_key_version:
+                    raise ValidationError('snapshot must use the new key version')
+                payload_json = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+                saved, _ = self.db.save_sync_unlocked(conn, vault_id, snapshot['baseVersion'], payload_json)
+                if not saved:
+                    raise ConflictError('sync state changed', 'sync_conflict')
             conn.execute(
                 'UPDATE vaults SET key_version = ? WHERE id = ?',
                 (next_key_version, vault_id),

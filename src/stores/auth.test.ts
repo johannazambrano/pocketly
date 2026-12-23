@@ -10,7 +10,7 @@ import {
   WeakMasterPasswordError,
   WebAuthnPrfUnavailableError,
 } from '@/services/authCrypto'
-import { encryptWithVaultDek, decryptWithVaultDek } from '@/services/backupCrypto'
+import { encryptWithVaultDek, decryptWithVaultDek, type EncryptedBackupV2 } from '@/services/backupCrypto'
 import { deriveBackupKey } from '@/services/backupCrypto'
 import {
   ACTIVE_VAULT_ID_KEY,
@@ -819,6 +819,8 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     const invites = new Map<string, MemInvite>()
     const tokens = new Map<string, string>()
     let seq = 0
+    let conflictsLeft = 0
+    let sentSnapshot: { baseVersion: number; payload: EncryptedBackupV2 } | null = null
 
     const json = (payload: unknown, status = 200) =>
       new Response(JSON.stringify(payload), { status, headers: { 'Content-Type': 'application/json' } })
@@ -1012,6 +1014,11 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
           const [, vid, targetId] = delMatch
           const v = vaults.get(vid!)!
           const mMap = members.get(vid!)!
+          if (conflictsLeft > 0) {
+            conflictsLeft--
+            return json({ error: 'sync_conflict', message: 'sync state changed' }, 409)
+          }
+          sentSnapshot = body.snapshot
           mMap.delete(targetId!)
           v.keyVersion += 1
           for (const [uid, wDek] of Object.entries(body.memberDeks as Record<string, string>)) {
@@ -1072,11 +1079,27 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     expect(carolPending).toHaveLength(1)
     await aliceAuth.acceptVaultInvite(carolPending[0]!)
 
+    // Sul server ci sono i dati cifrati con la DEK v1; il primo tentativo trova una versione superata
+    const apiMock = vi.mocked(createVaultSyncApi)
+    const prevApi = apiMock.getMockImplementation()
+    apiMock.mockImplementation(() => ({
+      pull: vi.fn(async () => ({ changed: true as const, version: 3, payload: payloadV1 })),
+      push: vi.fn(async () => ({ saved: true, version: 4 })),
+    }))
+    conflictsLeft = 1
+
     // Alice rimuove Bob -> rotazione keyVersion=2 per Alice e Carol (ECDH)
     await aliceAuth.logoutAccount()
     await aliceAuth.loginAccount({ username: 'alice', masterPassword: 'Alice-Montagna-99!' })
     const rotated = await aliceAuth.removeMemberAndRotateVaultKey(sharedVaultId, bobUserId)
     expect(rotated.keyVersion).toBe(2)
+    apiMock.mockImplementation(prevApi!)
+
+    // La rotazione porta con sé i dati ricifrati: chi resta li legge senza che il proprietario faccia altro
+    expect(sentSnapshot!.baseVersion).toBe(3)
+    expect(sentSnapshot!.payload.keyVersion).toBe(2)
+    const resealed = await decryptWithVaultDek(sentSnapshot!.payload, aliceAuth.getVaultDek(sharedVaultId)!, sharedVaultId)
+    expect(JSON.parse(resealed)).toEqual({ hello: 'famiglia-v1' })
 
     const payloadV2 = await encryptWithVaultDek(
       JSON.stringify({ hello: 'solo-alice-e-carol' }),
