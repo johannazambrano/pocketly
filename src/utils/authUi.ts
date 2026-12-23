@@ -15,7 +15,7 @@ import {
   HttpForbiddenError,
   HttpUnreachableError,
 } from '@/services/http'
-import { MasterKeyLockedError } from '@/stores/auth'
+import { MasterKeyLockedError, MemberKeyChangedError } from '@/stores/auth'
 
 /** Regola `passwordrules` per Safari / Apple Passwords (allineata a `MIN_MASTER_PASSWORD_LENGTH = 12`). */
 export const SAFARI_PASSWORD_RULES = 'minlength: 12; required: lower; required: upper; required: digit;'
@@ -29,6 +29,7 @@ export type AccountErrorKey =
   | 'invalidInvite'
   | 'alreadyMember'
   | 'invitePending'
+  | 'memberKeyChanged'
   | 'usernameTaken'
   | 'invalidResetToken'
   | 'invalidRecoveryKey'
@@ -89,6 +90,7 @@ export function mapAccountError(err: unknown): AccountErrorKey {
   if (err instanceof HttpUnreachableError) return 'offline'
   if (err instanceof HttpForbiddenError) return 'forbidden'
   if (err instanceof MasterKeyLockedError) return 'masterKeyLocked'
+  if (err instanceof MemberKeyChangedError) return 'memberKeyChanged'
   if (err instanceof HttpAuthError) return 'invalidCredentials'
   if (err instanceof AuthUnlockError || err instanceof AuthCryptoFormatError) return 'invalidRecoveryKey'
   if (err instanceof HttpApiError) {

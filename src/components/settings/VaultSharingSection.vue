@@ -11,7 +11,7 @@ import { useRouter } from 'vue-router'
 import { useFormat } from '@/i18n'
 import type { ReceivedVaultInvite, VaultMembersResponse } from '@/services/auth/api'
 import { computeSafetyFingerprint, normalizeUsername } from '@/services/authCrypto'
-import { useAuthStore } from '@/stores/auth'
+import { useAuthStore, UnverifiedMemberKeysError } from '@/stores/auth'
 import { useSyncStore } from '@/stores/sync'
 import { useUiStore } from '@/stores/ui'
 import { mapAccountError } from '@/utils/authUi'
@@ -228,7 +228,7 @@ async function handleSendInvite() {
   inviteError.value = ''
   try {
     const targetUsername = verifiedCandidate.value.username
-    await auth.inviteUserToVault(activeSharedVault.value.id, targetUsername)
+    await auth.inviteUserToVault(activeSharedVault.value.id, verifiedCandidate.value)
     verifiedCandidate.value = null
     inviteUsername.value = ''
     await loadMembers(activeSharedVault.value.id)
@@ -266,7 +266,21 @@ async function handleRemoveMember(userId: string, username: string) {
   busy.value = true
   membersError.value = ''
   try {
-    await auth.removeMemberAndRotateVaultKey(activeSharedVault.value.id, userId)
+    const vaultId = activeSharedVault.value.id
+    try {
+      await auth.removeMemberAndRotateVaultKey(vaultId, userId)
+    } catch (e) {
+      if (!(e instanceof UnverifiedMemberKeysError)) throw e
+      const list = e.members.map((m) => `@${m.username}: ${m.fingerprint}`).join(' · ')
+      const verified = await ui.confirm({
+        title: t('vaults.verifyMembersTitle'),
+        message: t('vaults.verifyMembersText', { list }),
+        confirmLabel: t('vaults.verifyMembersButton'),
+      })
+      if (!verified) return
+      const confirmed = Object.fromEntries(e.members.map((m) => [m.userId, m.fingerprint]))
+      await auth.removeMemberAndRotateVaultKey(vaultId, userId, confirmed)
+    }
     await loadMembers(activeSharedVault.value.id)
     ui.toast(t('vaults.memberRemovedToast', { user: `@${username}` }))
   } catch (e) {

@@ -89,6 +89,30 @@ import { clonePlain } from '@/utils/clone'
 export const AUTH_LOCAL_CONFIG_KEY = 'auth-local-config'
 export const AUTH_DEVICE_ID_KEY = 'auth-device-id'
 export const AUTH_VAULTS_META_KEY = 'auth-vaults-meta'
+/** Impronte delle chiavi pubbliche verificate su questo dispositivo, per id utente. */
+export const VAULT_KEY_PINS_KEY = 'vault-key-pins'
+
+export interface MemberKey {
+  userId: string
+  username: string
+  fingerprint: string
+}
+
+/** Il server dà per un membro una chiave diversa da quella verificata: non le si affida la nuova DEK. */
+export class MemberKeyChangedError extends Error {
+  constructor(readonly username: string) {
+    super('member public key changed')
+    this.name = 'MemberKeyChangedError'
+  }
+}
+
+/** Chiavi mai verificate su questo dispositivo: vanno confermate prima della rotazione. */
+export class UnverifiedMemberKeysError extends Error {
+  constructor(readonly members: MemberKey[]) {
+    super('member public keys not verified on this device')
+    this.name = 'UnverifiedMemberKeysError'
+  }
+}
 
 /** Timeout di auto-lock in minuti (`0` = immediato in background, `null` = solo manuale). */
 export type AutoLockMinutes = 0 | 1 | 5 | 15 | null
@@ -1309,9 +1333,34 @@ export const useAuthStore = defineStore('auth', () => {
   const listVaultMembers = (vaultId: string): Promise<VaultMembersResponse> =>
     runWithToken((token) => authApi.listVaultMembers(token, vaultId))
 
+  async function readKeyPins(): Promise<Record<string, string>> {
+    const stored = await get<unknown>(VAULT_KEY_PINS_KEY)
+    return typeof stored === 'object' && stored !== null ? { ...(stored as Record<string, string>) } : {}
+  }
+
+  /** Controlla le chiavi che il server dà per i membri prima di cifrare per loro. Restituisce le impronte. */
+  async function checkMemberKeys(
+    members: Array<{ userId: string; username: string; publicKey: string }>,
+    confirmed: Record<string, string>,
+  ): Promise<Record<string, string>> {
+    const pins = await readKeyPins()
+    const unverified: MemberKey[] = []
+    for (const m of members) {
+      const fingerprint = await computeSafetyFingerprint(m.publicKey)
+      if (pins[m.userId] && pins[m.userId] !== fingerprint) throw new MemberKeyChangedError(m.username)
+      if (!pins[m.userId] && confirmed[m.userId] !== fingerprint) {
+        unverified.push({ userId: m.userId, username: m.username, fingerprint })
+      }
+      pins[m.userId] = fingerprint
+    }
+    if (unverified.length) throw new UnverifiedMemberKeysError(unverified)
+    return pins
+  }
+
+  /** `recipient` è quello mostrato e confermato (`getShareFingerprintForUser`): la chiave non si richiede di nuovo. */
   async function inviteUserToVault(
     vaultId: string,
-    targetUsername: string,
+    recipient: { userId: string; username: string; publicKey: string; fingerprint: string },
   ): Promise<{ invite: CreatedVaultInvite; recipientFingerprint: string }> {
     const user = accountUser.value
     if (!user) throw new HttpAuthError()
@@ -1320,7 +1369,6 @@ export const useAuthStore = defineStore('auth', () => {
     if (!vault || vault.kind !== 'shared' || vault.role !== 'owner') {
       throw new Error('owner shared vault membership required')
     }
-    const recipient = await getShareFingerprintForUser(targetUsername)
     const extractableDek = await unwrapMemberVaultDek(
       {
         vaultId: vault.id,
@@ -1340,6 +1388,7 @@ export const useAuthStore = defineStore('auth', () => {
         keyVersion: vault.keyVersion,
       }),
     )
+    await set(VAULT_KEY_PINS_KEY, { ...(await readKeyPins()), [recipient.userId]: recipient.fingerprint })
     return { invite, recipientFingerprint: recipient.fingerprint }
   }
 
@@ -1396,7 +1445,12 @@ export const useAuthStore = defineStore('auth', () => {
     return { baseVersion: current.version, payload }
   }
 
-  async function removeMemberAndRotateVaultKey(vaultId: string, targetUserId: string): Promise<RemoveVaultMemberResult> {
+  async function removeMemberAndRotateVaultKey(
+    vaultId: string,
+    targetUserId: string,
+    /** Impronte confermate ora dall'utente, per i membri mai verificati su questo dispositivo. */
+    confirmedFingerprints: Record<string, string> = {},
+  ): Promise<RemoveVaultMemberResult> {
     const user = accountUser.value
     if (!user) throw new HttpAuthError()
     if (!masterEncKey) throw new MasterKeyLockedError()
@@ -1408,6 +1462,11 @@ export const useAuthStore = defineStore('auth', () => {
         throw new Error('cannot rotate personal vault')
       }
       const remainingMembers = membersInfo.members.filter((m) => m.userId !== targetUserId)
+      const pins = await checkMemberKeys(
+        remainingMembers.filter((m) => m.userId !== user.id),
+        confirmedFingerprints,
+      )
+      await set(VAULT_KEY_PINS_KEY, pins)
       const memberDeks: Record<string, string> = {}
       for (const member of remainingMembers) {
         if (member.userId === user.id) {

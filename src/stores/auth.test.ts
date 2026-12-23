@@ -28,7 +28,7 @@ import {
 import { createDefaultData } from '@/domain/defaults'
 import { HttpAuthError, HttpUnreachableError } from '@/services/http'
 import { createVaultSyncApi, getSyncServerInfo } from '@/services/sync/api'
-import { AUTH_LOCAL_CONFIG_KEY, AUTH_VAULTS_META_KEY, isSafeAppPath, MasterKeyLockedError, useAuthStore } from './auth'
+import { AUTH_LOCAL_CONFIG_KEY, AUTH_VAULTS_META_KEY, isSafeAppPath, MasterKeyLockedError, MemberKeyChangedError, UnverifiedMemberKeysError, useAuthStore, VAULT_KEY_PINS_KEY } from './auth'
 import { useBackupStore } from './backup'
 import { useFinanceStore } from './finance'
 import { useNotificationsStore } from './notifications'
@@ -1051,9 +1051,15 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     // Alice verifica fingerprint e invita Bob e Carol
     await aliceAuth.logoutAccount()
     await aliceAuth.loginAccount({ username: 'alice', masterPassword: 'Alice-Montagna-99!' })
-    const invBob = await aliceAuth.inviteUserToVault(sharedVaultId, 'bob')
+    const bobVerified = await aliceAuth.getShareFingerprintForUser('bob')
+    // Dopo la verifica il server prova a sostituire la chiave: l'invito deve usare quella confermata
+    const bobRecord = usersByName.get('bob')!
+    const bobRealKey = bobRecord.publicKey
+    bobRecord.publicKey = usersByName.get('carol')!.publicKey
+    const invBob = await aliceAuth.inviteUserToVault(sharedVaultId, bobVerified)
+    bobRecord.publicKey = bobRealKey
     expect(invBob.recipientFingerprint).toBe(bobExpectedFp)
-    await aliceAuth.inviteUserToVault(sharedVaultId, 'carol')
+    await aliceAuth.inviteUserToVault(sharedVaultId, await aliceAuth.getShareFingerprintForUser('carol'))
 
     // Snapshot v1 cifrato da Alice
     const payloadV1 = await encryptWithVaultDek(
@@ -1093,7 +1099,22 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     // Alice rimuove Bob -> rotazione keyVersion=2 per Alice e Carol (ECDH)
     await aliceAuth.logoutAccount()
     await aliceAuth.loginAccount({ username: 'alice', masterPassword: 'Alice-Montagna-99!' })
-    const rotated = await aliceAuth.removeMemberAndRotateVaultKey(sharedVaultId, bobUserId)
+    // Un server che cambia la chiave di chi resta viene fermato
+    const carolRecord = usersByName.get('carol')!
+    const carolRealKey = carolRecord.publicKey
+    carolRecord.publicKey = bobRecord.publicKey
+    await expect(aliceAuth.removeMemberAndRotateVaultKey(sharedVaultId, bobUserId)).rejects.toBeInstanceOf(
+      MemberKeyChangedError,
+    )
+    carolRecord.publicKey = carolRealKey
+    // Su un dispositivo che non l'ha mai verificata si chiede conferma dell'impronta
+    idbStore.delete(VAULT_KEY_PINS_KEY)
+    const unverified = await aliceAuth.removeMemberAndRotateVaultKey(sharedVaultId, bobUserId).catch((e) => e)
+    expect(unverified).toBeInstanceOf(UnverifiedMemberKeysError)
+    const confirmed = Object.fromEntries(
+      (unverified as UnverifiedMemberKeysError).members.map((m) => [m.userId, m.fingerprint]),
+    )
+    const rotated = await aliceAuth.removeMemberAndRotateVaultKey(sharedVaultId, bobUserId, confirmed)
     expect(rotated.keyVersion).toBe(2)
     apiMock.mockImplementation(prevApi!)
 
