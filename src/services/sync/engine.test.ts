@@ -10,7 +10,8 @@ import {
 } from '@/services/backupCrypto'
 import { NewerFormatError, parseBackup } from '@/services/migration'
 import { CURRENT_SCHEMA_VERSION, type FinanceData, type OneTimeExpense } from '@/types/models'
-import type { PullResult, PushResult, SyncApi } from './api'
+import { HttpApiError } from '@/services/http'
+import { createVaultSyncApi, type PullResult, type PushResult, type SyncApi } from './api'
 import {
   prepareConnection,
   prepareVaultConnection,
@@ -396,3 +397,29 @@ describe('aggiornamento dell\'app', () => {
     expect(server.version).toBe(state.version)
   })
 })
+
+describe('chiave del vault ruotata', () => {
+  const rotated = { status: 409, code: 'key_version_mismatch' }
+
+  it('una PUT rifiutata per chiave ruotata non passa per un normale conflitto di versione', async () => {
+    const api = createVaultSyncApi('vault-a', async () =>
+      new Response(JSON.stringify({ error: 'key_version_mismatch', keyVersion: 2 }), { status: 409 }),
+    )
+    await expect(api.push(1, {} as EncryptedSyncPayload)).rejects.toMatchObject(rotated)
+  })
+
+  it('dati cifrati con una chiave più nuova chiedono la nuova chiave, non la password', async () => {
+    const server = new FakeServer()
+    const base = { kind: 'vault' as const, vaultId: 'vault-a', compress: true }
+    const oldCipher = { ...base, vaultDek: await generateVaultDek(false), keyVersion: 1 }
+    const newCipher = { ...base, vaultDek: await generateVaultDek(false), keyVersion: 2 }
+    const data = emptyData()
+    const state = await useVaultDeviceData(server.api(), oldCipher, 0, data)
+    await useVaultDeviceData(server.api(), newCipher, state.version, data)
+
+    const attempt = syncOnce({ api: server.api(), cipher: oldCipher, state, getLocal: () => data, setLocal: () => {} })
+    await expect(attempt).rejects.toBeInstanceOf(HttpApiError)
+    await expect(attempt).rejects.toMatchObject(rotated)
+  })
+})
+

@@ -220,9 +220,10 @@ export const useAuthStore = defineStore('auth', () => {
       vaultDeks.clear()
       vaultKeyVersions.clear()
     } else {
-      const validIds = new Set(vaults.map((v) => v.id))
+      const keyVersions = new Map(vaults.map((v) => [v.id, v.keyVersion]))
       for (const id of [...vaultDeks.keys()]) {
-        if (!validIds.has(id)) {
+        // Via anche le DEK di prima di una rotazione: senza la nuova, meglio nessuna chiave che quella vecchia.
+        if (keyVersions.get(id) !== vaultKeyVersions.get(id)) {
           vaultDeks.delete(id)
           vaultKeyVersions.delete(id)
         }

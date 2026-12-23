@@ -61,11 +61,13 @@ export type SyncProblem =
   | 'crypto'
   | 'conflict'
   | 'outdated'
+  | 'keyRotated'
   | 'unknown'
 
 function problemOf(e: unknown, accountMode = false): SyncProblem {
   if (e instanceof HttpGoneError) return 'legacyRetired'
   if (e instanceof HttpForbiddenError) return 'sessionExpired'
+  if (e instanceof HttpApiError && e.code === 'key_version_mismatch') return 'keyRotated'
   if (e instanceof HttpAuthError) return accountMode ? 'sessionExpired' : 'serverKey'
   if (e instanceof WrongPasswordError) return 'password'
   if (e instanceof HttpBlockedError) return 'blocked'

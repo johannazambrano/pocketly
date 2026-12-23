@@ -1,7 +1,7 @@
 /** Chiamate al server di sincronizzazione (`server/main.py`) attraverso il trasporto comune `services/http.ts`. */
 import type { AuthMode, ServerHealthInfo } from '@/services/auth/api'
 import type { EncryptedSyncPayload } from '@/services/backupCrypto'
-import { createHttpClient, HttpForbiddenError, HttpGoneError, HttpUnreachableError, type HttpCall } from '@/services/http'
+import { HttpApiError, createHttpClient, HttpForbiddenError, HttpGoneError, HttpUnreachableError, type HttpCall } from '@/services/http'
 
 const call = createHttpClient({ baseUrl: '/api' })
 
@@ -65,6 +65,9 @@ export function createSyncApi(serverKey: string): SyncApi {
   }
 }
 
+/** La `vaultDEK` in uso è di prima di una rotazione: serve la nuova, non un altro tentativo. */
+export const vaultKeyRotatedError = () => new HttpApiError(409, 'vault key version mismatch', 'key_version_mismatch')
+
 export function createVaultSyncApi(vaultId: string, authCall: HttpCall): SyncApi {
   const basePath = `/vaults/${encodeURIComponent(vaultId)}/sync`
   return {
@@ -88,7 +91,8 @@ export function createVaultSyncApi(vaultId: string, authCall: HttpCall): SyncApi
       if (res.status === 403) throw new HttpForbiddenError('vault access denied')
       if (res.status === 410) throw new HttpGoneError('endpoint retired')
       if (res.status !== 200 && res.status !== 409) throw new HttpUnreachableError(`status ${res.status}`)
-      const body = (await res.json()) as { version: number }
+      const body = (await res.json()) as { version: number; error?: string }
+      if (body.error === 'key_version_mismatch') throw vaultKeyRotatedError()
       return { saved: res.status === 200, version: body.version }
     },
   }

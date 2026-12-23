@@ -23,6 +23,7 @@ import { parseBackup } from '@/services/migration'
 import type { FinanceData } from '@/types/models'
 import { clonePlain } from '@/utils/clone'
 import type { SyncApi } from './api'
+import { vaultKeyRotatedError } from './api'
 
 export interface SyncState {
   /** Ultima versione del server che questo dispositivo conosce. */
@@ -73,6 +74,7 @@ const snapshot = (data: FinanceData): FinanceData => clonePlain(data)
 async function decodePayload(payload: EncryptedSyncPayload, cipher: SyncCipher): Promise<FinanceData> {
   if (cipher.kind === 'vault') {
     if (!isEncryptedBackupV2(payload)) throw new WrongPasswordError()
+    if ((payload.keyVersion ?? 1) > (cipher.keyVersion ?? 1)) throw vaultKeyRotatedError()
     return parseBackup(JSON.parse(await decryptWithVaultDek(payload, cipher.vaultDek, cipher.vaultId)))
   }
   if (isEncryptedBackupV2(payload)) throw new WrongPasswordError()
