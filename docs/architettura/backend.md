@@ -92,6 +92,7 @@ Se un file legacy `push.json` ancora presente su disco dovesse risultare illeggi
 
 Il server implementa sia `Failures` (per gli endpoint legacy per IP) sia `DualRateLimiter` (in `server/auth.py`, per gli endpoint auth a doppio asse IP + `username`):
 - Soglia di errore: 10 tentativi falliti (`MAX_FAILURES = 10`) su finestra scorrevole di 15 minuti (`FAILURE_WINDOW_SECONDS = 900`).
+- Per il solo `username` (qualsiasi IP) la soglia è dieci volte più alta (`USERNAME_FACTOR`, 100): chi conosce uno username non deve poterne chiudere fuori il proprietario con pochi tentativi. Le registrazioni fallite contano solo per IP.
 - Pruning automatico in memoria quando le chiavi superano la soglia (`256`), rimuovendo gli ingressi scaduti.
 - `X-Real-IP` viene considerato affidabile solo se la connessione proviene da loopback (`127.0.0.1` o `::1`).
 - `Handler.log_message` sanitizza query string e percorsi `/api/users/<redacted>` così username, token, cookie, codici invito e payload non compaiono nei log.

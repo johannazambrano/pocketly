@@ -648,22 +648,33 @@ class AuthApiV2Test(unittest.TestCase):
         self.register_user('bersaglio', role='admin')
         wrong_key = b64_bytes(32)
 
-        # Rate limit per username anche cambiando X-Real-IP su loopback!
-        for i in range(main.MAX_FAILURES):
-            st, _, _ = self.request(
+        # Chi conosce lo username non può chiuderne fuori il proprietario con pochi tentativi da altri indirizzi
+        def login(ip, key):
+            return self.request(
                 'POST',
                 '/api/auth/login',
-                {'username': 'bersaglio', 'authKey': wrong_key, 'deviceId': 'dev-12345678', 'deviceName': 'PC'},
-                headers={'X-Real-IP': f'203.0.113.{i + 10}'},
+                {'username': 'bersaglio', 'authKey': key, 'deviceId': 'dev-12345678', 'deviceName': 'PC'},
+                headers={'X-Real-IP': ip},
+            )[0]
+
+        for i in range(main.MAX_FAILURES):
+            self.assertEqual(login('203.0.113.10', wrong_key), 401, i)
+        self.assertEqual(login('203.0.113.10', wrong_key), 429)
+        self.assertEqual(login('203.0.113.99', wrong_key), 401)
+
+        # Il solo username ha comunque un tetto, dieci volte più alto, contro i tentativi distribuiti
+        by_user = auth_mod.DualRateLimiter(max_failures=10)
+        for i in range(100):
+            self.assertFalse(by_user.blocked('192.0.2.200', 'bersaglio'), i)
+            by_user.add(f'192.0.2.{i}', 'bersaglio')
+        self.assertTrue(by_user.blocked('192.0.2.200', 'bersaglio'))
+
+        # Gli inviti errati in registrazione non pesano sullo username
+        for i in range(2):
+            self.request(
+                'POST', '/api/auth/register', {'username': 'vittima'}, headers={'X-Real-IP': '203.0.113.55'}
             )
-            self.assertEqual(st, 401)
-        st_429, _, _ = self.request(
-            'POST',
-            '/api/auth/login',
-            {'username': 'bersaglio', 'authKey': wrong_key, 'deviceId': 'dev-12345678', 'deviceName': 'PC'},
-            headers={'X-Real-IP': '203.0.113.99'},
-        )
-        self.assertEqual(st_429, 429)
+        self.assertNotIn('user:vittima', self.server.auth_failures._entries)
 
         # Pruning automatico oltre soglia
         limiter = auth_mod.DualRateLimiter(max_failures=10, window_seconds=15 * 60, prune_threshold=256)

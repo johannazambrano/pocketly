@@ -1122,7 +1122,8 @@ def make_handler(
                         device_name=body.get('deviceName'),
                     )
                 except AuthError as exc:
-                    resolved_auth_failures.add(ip, uname)
+                    # Una registrazione fallita non dice nulla su chi possiede lo username: conta solo l'IP.
+                    resolved_auth_failures.add(ip)
                     self.send_json(exc.status, {'error': exc.code, 'message': exc.message})
                     return
                 self.send_json(
@@ -1495,6 +1496,7 @@ class PocketlyHTTPServer(ThreadingHTTPServer):
     store: Store
     push_store: PushStore
     auth_service: AuthService
+    auth_failures: DualRateLimiter
     _stop_event: threading.Event
 
     def server_close(self) -> None:
@@ -1539,6 +1541,7 @@ def make_server(
     srv.store = store
     srv.push_store = push_store
     srv.auth_service = auth_service
+    srv.auth_failures = auth_failures
     srv._stop_event = threading.Event()
 
     if start_dispatcher:

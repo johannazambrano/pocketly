@@ -276,7 +276,14 @@ _CLIENT_VAULT_ID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 
 
 class DualRateLimiter:
-    """Rate limiter a doppio asse (IP + username) in memoria con pruning automatico."""
+    """
+    Rate limiter a doppio asse (IP + username) in memoria con pruning automatico.
+
+    La soglia per solo username è molto più alta di quella per IP: serve contro i tentativi distribuiti, ma non
+    deve bastare a chiunque conosca uno username per chiuderne fuori il proprietario.
+    """
+
+    USERNAME_FACTOR = 10
 
     def __init__(
         self,
@@ -322,7 +329,8 @@ class DualRateLimiter:
                     self._entries[key] = recent
                 else:
                     self._entries.pop(key, None)
-                if len(recent) >= self.max_failures:
+                limit = self.max_failures * (self.USERNAME_FACTOR if key.startswith('user:') else 1)
+                if len(recent) >= limit:
                     return True
             return False
 
