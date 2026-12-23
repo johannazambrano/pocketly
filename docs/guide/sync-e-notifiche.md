@@ -34,7 +34,8 @@ Per collaudare sync multi-utente e push in locale servono due processi concorren
 ```bash
 # Cartella dati SQLite WAL (il default è /var/lib/pocketly)
 export POCKETLY_DATA_DIR=./test-data
-# Segreto firma Access Token (opzionale: se omesso, viene generato in pocketly.db; almeno 32 caratteri)
+# Segreto firma Access Token (almeno 32 caratteri). Serve al primo avvio su una cartella dati senza utenti, se non c'è
+# POCKETLY_SYNC_KEY: altrimenti il server non parte. Con utenti già registrati si può omettere (ne usa uno in pocketly.db)
 export POCKETLY_TOKEN_SECRET="SEGRETO_TOKEN_DI_TEST_ALMENO_32_CARATTERI"
 # Facoltativo per simulare migrazione da sync legacy (solo finché il DB non ha utenti)
 # export POCKETLY_SYNC_KEY="MIA_CHIAVE_LUNGA_ALMENO_32_CARATTERI_12345"
