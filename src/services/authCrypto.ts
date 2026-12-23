@@ -1312,6 +1312,65 @@ export function isEcdhWrappedDek(wrappedDek: string): boolean {
   }
 }
 
+// --- busta «self»: DEK degli archivi condivisi per chi la possiede -----------
+
+interface SerializedSelfVaultEnvelope {
+  v: 1
+  alg: 'SELF-HKDF'
+  iv: string
+  data: string
+}
+
+const selfWrapInfo = (vaultId: string) => `pocketly-vault-self-v1:${vaultId}`
+
+/**
+ * Cifra una `vaultDEK` condivisa per se stessi, con una chiave derivata dalla propria chiave privata. Non dipende
+ * dalla Master Password (quindi si recupera con la Recovery Key) e il server non può costruirne una falsa, come
+ * invece potrebbe con una busta ECDH verso la propria chiave pubblica.
+ */
+export async function wrapVaultDekForSelf(
+  vaultDek: CryptoKey,
+  privateKeyPkcs8: Uint8Array<ArrayBuffer>,
+  vaultId: string,
+): Promise<string> {
+  assertCrypto()
+  const wrapKey = await hkdfDeriveAesKey(privateKeyPkcs8, selfWrapInfo(vaultId), ['wrapKey'])
+  const { iv, wrappedKey } = await wrapAesKey(vaultDek, wrapKey, selfWrapInfo(vaultId))
+  const envelope: SerializedSelfVaultEnvelope = { v: 1, alg: 'SELF-HKDF', iv, data: wrappedKey }
+  return JSON.stringify(envelope)
+}
+
+export function isSelfWrappedDek(wrappedDek: string): boolean {
+  try {
+    return (JSON.parse(wrappedDek) as Partial<SerializedSelfVaultEnvelope>).alg === 'SELF-HKDF'
+  } catch {
+    return false
+  }
+}
+
+async function unwrapVaultDekForSelf(
+  wrappedDek: string,
+  privateKeyPkcs8: Uint8Array<ArrayBuffer>,
+  vaultId: string,
+  extractable: boolean,
+): Promise<CryptoKey> {
+  const { iv, data } = parseEnvelope(wrappedDek)
+  const wrapKey = await hkdfDeriveAesKey(privateKeyPkcs8, selfWrapInfo(vaultId), ['unwrapKey'])
+  try {
+    return await crypto.subtle.unwrapKey(
+      'raw',
+      data,
+      wrapKey,
+      { name: 'AES-GCM', iv, additionalData: utf8(selfWrapInfo(vaultId)) },
+      { name: 'AES-GCM', length: 256 },
+      extractable,
+      ['encrypt', 'decrypt'],
+    )
+  } catch {
+    throw new AuthUnlockError('unable to unwrap own shared vaultDEK')
+  }
+}
+
 /**
  * Decifra `vault_members.wrapped_dek` sia quando è cifrata con `masterEncKey`
  * sia quando è stata ruotata verso la chiave pubblica del membro tramite ECDH P-256.
@@ -1323,25 +1382,30 @@ export async function unwrapMemberVaultDek(
     masterEncKey: CryptoKey
     encryptedPrivateKey?: string
     username?: string
-    recipientPrivateKey?: CryptoKey
+    /** Chiave privata già decifrata: resta di chi chiama, che la azzera. */
+    privateKeyPkcs8?: Uint8Array<ArrayBuffer>
   },
   options?: { extractable?: boolean },
 ): Promise<CryptoKey> {
-  if (!isEcdhWrappedDek(params.wrappedDek)) {
+  const self = isSelfWrappedDek(params.wrappedDek)
+  if (!self && !isEcdhWrappedDek(params.wrappedDek)) {
     return unwrapVaultDek(params.wrappedDek, params.masterEncKey, options)
   }
-  const parsed = JSON.parse(params.wrappedDek) as SerializedEcdhVaultEnvelope
-  if (params.recipientPrivateKey) {
-    return unwrapVaultDekFromSender(params.wrappedDek, parsed.epk, params.recipientPrivateKey, params.vaultId, options)
+  let privBytes = params.privateKeyPkcs8
+  if (!privBytes) {
+    if (!params.encryptedPrivateKey || !params.username) {
+      throw new AuthUnlockError('missing encrypted private key for vaultDEK')
+    }
+    privBytes = await decryptUserPrivateKey(params.encryptedPrivateKey, params.masterEncKey, params.username)
   }
-  if (!params.encryptedPrivateKey || !params.username) {
-    throw new AuthUnlockError('missing encrypted private key for ECDH vaultDEK')
-  }
-  const privBytes = await decryptUserPrivateKey(params.encryptedPrivateKey, params.masterEncKey, params.username)
   try {
+    if (self) {
+      return await unwrapVaultDekForSelf(params.wrappedDek, privBytes, params.vaultId, options?.extractable ?? false)
+    }
+    const parsed = JSON.parse(params.wrappedDek) as SerializedEcdhVaultEnvelope
     const privKey = await importUserPrivateKey(privBytes, false)
     return await unwrapVaultDekFromSender(params.wrappedDek, parsed.epk, privKey, params.vaultId, options)
   } finally {
-    privBytes.fill(0)
+    if (!params.privateKeyPkcs8) privBytes.fill(0)
   }
 }

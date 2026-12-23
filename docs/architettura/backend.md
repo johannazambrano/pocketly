@@ -50,13 +50,13 @@ Tutti gli endpoint risiedono sotto il prefisso `/api/`. Il backend opera in moda
 | `POST` | `/api/auth/refresh` | Cookie + CSRF | Ruota refresh token (rileva reuse revocando la `token_family`), richiede `X-Pocketly-Client: 1` e `Origin == Host` |
 | `POST` | `/api/auth/logout` | Cookie + CSRF / Bearer | Revoca sessione/famiglia e azzera cookie `pocketly_refresh` |
 | `POST` | `/api/auth/change-password` | Bearer | Aggiorna atomicamente KDF, `auth_verifier`, `encrypted_private_key` e `wrapped_dek` (`revokeOtherSessions` opzionale) |
-| `POST` | `/api/auth/recover/blob` | Reset token | Restituisce `encryptedRecoveryBlob` e lista vault senza consumare il token |
+| `POST` | `/api/auth/recover/blob` | Reset token | Restituisce `encryptedRecoveryBlob` e lista vault (con `wrappedDek`) senza consumare il token |
 | `POST` | `/api/auth/recover` | Reset token | Ripristina accesso con Recovery Key, revoca vecchie sessioni e crea nuova sessione |
 | `GET` | `/api/sessions` | Bearer | Elenco sessioni attive del profilo |
 | `DELETE` | `/api/sessions/{id}` | Bearer | Revoca immediata sessione (RAM + DB) e rimozione `push_devices` del dispositivo |
 | `GET` / `POST` / `DELETE` | `/api/admin/invites` | Bearer (`admin`) | Lista, creazione e revoca (`DELETE .../invites/{id}`) inviti monouso |
 | `POST` | `/api/admin/password-resets` | Bearer (`admin`) | Emissione token di reset monouso per utente |
-| `GET` / `POST` | `/api/vaults` | Bearer | Elenco vault accessibili e creazione nuovo vault |
+| `GET` / `POST` | `/api/vaults` | Bearer | Elenco vault accessibili e creazione nuovo vault (`id` UUID facoltativo scelto dal client, 409 `vault_exists`) |
 | `GET` | `/api/users/{username}/public-key` | Bearer | Chiave pubblica ECDH P-256 SPKI di un utente per condivisione vault |
 | `GET` | `/api/vaults/{vaultId}/members` | Bearer (membro) | Elenco membri (`publicKey`, `role`, `keyVersion`) e inviti in attesa (solo `owner`) |
 | `POST` | `/api/vaults/{vaultId}/invites` | Bearer (`owner`) | Crea invito su vault condiviso con `ephemeralPub`, `wrappedDek` ECDH e `keyVersion` |

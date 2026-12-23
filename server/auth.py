@@ -272,6 +272,9 @@ def format_clear_refresh_cookie(secure: bool = True) -> str:
     return format_refresh_cookie('', max_age=0, secure=secure)
 
 
+_CLIENT_VAULT_ID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+
+
 class DualRateLimiter:
     """Rate limiter a doppio asse (IP + username) in memoria con pruning automatico."""
 
@@ -659,6 +662,7 @@ class AuthService:
         name: object,
         wrapped_dek: object,
         kind: str = 'shared',
+        vault_id: object = None,
     ) -> dict:
         if kind not in ('personal', 'shared'):
             raise ValidationError('invalid vault kind')
@@ -666,10 +670,16 @@ class AuthService:
             raise ValidationError('invalid vault name')
         if not valid_non_empty_str(wrapped_dek, 4096):
             raise ValidationError('invalid wrappedDek')
-        vault_id = str(uuid.uuid4())
+        # Il client sceglie l'id quando la busta della DEK è legata all'archivio.
+        if vault_id is None:
+            vault_id = str(uuid.uuid4())
+        elif not isinstance(vault_id, str) or not _CLIENT_VAULT_ID_RE.match(vault_id):
+            raise ValidationError('invalid vault id')
         clean_name = name.strip()
         now_iso = utc_now_iso()
         with self.db.transaction() as conn:
+            if conn.execute('SELECT 1 FROM vaults WHERE id = ?', (vault_id,)).fetchone() is not None:
+                raise ConflictError('vault already exists', 'vault_exists')
             conn.execute(
                 """
                 INSERT INTO vaults(id, kind, name, key_version, created_by, created_at)
@@ -1658,7 +1668,7 @@ class AuthService:
             raise NotFoundError('recovery blob not configured', code='recovery_unavailable')
         vault_rows = conn.execute(
             """
-            SELECT v.id, v.kind, v.name, v.key_version
+            SELECT v.id, v.kind, v.name, v.key_version, vm.wrapped_dek
             FROM vault_members vm
             JOIN vaults v ON v.id = vm.vault_id
             WHERE vm.user_id = ?
@@ -1674,6 +1684,7 @@ class AuthService:
                     'kind': vr['kind'],
                     'name': vr['name'],
                     'keyVersion': int(vr['key_version']),
+                    'wrappedDek': vr['wrapped_dek'],
                 }
                 for vr in vault_rows
             ],

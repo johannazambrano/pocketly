@@ -49,6 +49,9 @@ import {
   unwrapMemberVaultDek,
   unwrapVaultDek,
   unwrapVaultDekFromSender,
+  wrapVaultDekForSelf,
+  isSelfWrappedDek,
+  isEcdhWrappedDek,
   WebAuthnPrfUnavailableError,
   wrapKeyWithPassphrase,
   wrapKeyWithPin,
@@ -240,6 +243,19 @@ export const useAuthStore = defineStore('auth', () => {
       } catch (err) {
         if (!options?.ignoreFailures) throw err
       }
+    }
+  }
+
+  /** Chiave privata dell'utente per il tempo di `use`, poi azzerata. */
+  async function withOwnPrivateKey<T>(use: (pkcs8: Uint8Array<ArrayBuffer>) => Promise<T>): Promise<T> {
+    const user = accountUser.value
+    if (!user) throw new HttpAuthError()
+    if (!masterEncKey) throw new MasterKeyLockedError()
+    const privBytes = await decryptUserPrivateKey(user.encryptedPrivateKey, masterEncKey, user.username)
+    try {
+      return await use(privBytes)
+    } finally {
+      privBytes.fill(0)
     }
   }
 
@@ -1044,19 +1060,33 @@ export const useAuthStore = defineStore('auth', () => {
     let nextEncryptedPrivateKey: string
     try {
       nextEncryptedPrivateKey = await encryptUserPrivateKey(privBytes, newDerived.masterEncKey, user.username)
-      const currentPrivKey = await importUserPrivateKey(privBytes, false)
       for (const v of vaults) {
         const extractableDek = await unwrapMemberVaultDek(
           {
             vaultId: v.id,
             wrappedDek: v.wrappedDek,
             masterEncKey: currentDerived.masterEncKey,
-            recipientPrivateKey: currentPrivKey,
+            privateKeyPkcs8: privBytes,
           },
           { extractable: true },
         )
-        nextVaultDeks[v.id] = await wrapVaultDek(extractableDek, newDerived.masterEncKey)
-        nextRamDeks.set(v.id, await unwrapVaultDek(nextVaultDeks[v.id]!, newDerived.masterEncKey, { extractable: false }))
+        // Solo le buste cifrate con `masterEncKey` dipendono dalla password: le altre restano come sono.
+        const keepsEnvelope = isSelfWrappedDek(v.wrappedDek) || isEcdhWrappedDek(v.wrappedDek)
+        nextVaultDeks[v.id] = keepsEnvelope
+          ? v.wrappedDek
+          : await wrapVaultDek(extractableDek, newDerived.masterEncKey)
+        nextRamDeks.set(
+          v.id,
+          await unwrapMemberVaultDek(
+            {
+              vaultId: v.id,
+              wrappedDek: nextVaultDeks[v.id]!,
+              masterEncKey: newDerived.masterEncKey,
+              privateKeyPkcs8: privBytes,
+            },
+            { extractable: false },
+          ),
+        )
       }
     } finally {
       privBytes.fill(0)
@@ -1122,6 +1152,10 @@ export const useAuthStore = defineStore('auth', () => {
         cleanUsername,
       )
       nextVaultDeks[personalVault.id] = await wrapVaultDek(extractableDek, newDerived.masterEncKey)
+      // Gli archivi condivisi non dipendono dalla password: il server vuole comunque la DEK di tutti.
+      for (const v of blob.vaults) {
+        if (v.id !== personalVault.id) nextVaultDeks[v.id] = v.wrappedDek
+      }
       nextEncryptedRecoveryBlob = await encryptRecoveryBundle(
         { privateKeyPkcs8: decrypted.privateKeyPkcs8, personalVaultDek: extractableDek },
         input.recoveryKey,
@@ -1217,9 +1251,13 @@ export const useAuthStore = defineStore('auth', () => {
     if (!accountUser.value) throw new HttpAuthError()
     if (!masterEncKey) throw new MasterKeyLockedError()
     const extractableDek = await generateVaultDek(true)
-    const wrappedDek = await wrapVaultDek(extractableDek, masterEncKey)
-    const created = await runWithToken((token) => authApi.createVault(token, { name, kind: 'shared', wrappedDek }))
-    vaultDeks.set(created.id, await unwrapVaultDek(created.wrappedDek, masterEncKey, { extractable: false }))
+    // L'id lo sceglie il client perché la busta «self» è legata all'archivio.
+    const id = crypto.randomUUID()
+    const created = await withOwnPrivateKey(async (privateKeyPkcs8) => {
+      const wrappedDek = await wrapVaultDekForSelf(extractableDek, privateKeyPkcs8, id)
+      return runWithToken((token) => authApi.createVault(token, { id, name, kind: 'shared', wrappedDek }))
+    })
+    vaultDeks.set(created.id, await toNonExtractableLocalDataKey(extractableDek))
     vaultKeyVersions.set(created.id, created.keyVersion)
     accountVaults.value = [...accountVaults.value, created]
     await persistVaultMeta(accountVaults.value, activeVaultId.value)
@@ -1297,26 +1335,22 @@ export const useAuthStore = defineStore('auth', () => {
     const user = accountUser.value
     if (!user) throw new HttpAuthError()
     if (!masterEncKey) throw new MasterKeyLockedError()
-    const privBytes = await decryptUserPrivateKey(user.encryptedPrivateKey, masterEncKey, user.username)
-    let rewrappedForMe: string
-    try {
-      const privKey = await importUserPrivateKey(privBytes, false)
-      const sharedDek = await unwrapVaultDekFromSender(
+    const { sharedDek, rewrappedForMe } = await withOwnPrivateKey(async (privateKeyPkcs8) => {
+      const privKey = await importUserPrivateKey(privateKeyPkcs8, false)
+      const dek = await unwrapVaultDekFromSender(
         invite.wrappedDek,
         invite.ephemeralPub,
         privKey,
         invite.vaultId,
         { extractable: true },
       )
-      rewrappedForMe = await wrapVaultDek(sharedDek, masterEncKey)
-    } finally {
-      privBytes.fill(0)
-    }
+      return { sharedDek: dek, rewrappedForMe: await wrapVaultDekForSelf(dek, privateKeyPkcs8, invite.vaultId) }
+    })
 
     const accepted = await runWithToken((token) =>
       authApi.acceptVaultInvite(token, invite.vaultId, invite.id, { wrappedDek: rewrappedForMe }),
     )
-    vaultDeks.set(accepted.id, await unwrapVaultDek(accepted.wrappedDek, masterEncKey, { extractable: false }))
+    vaultDeks.set(accepted.id, await toNonExtractableLocalDataKey(sharedDek))
     vaultKeyVersions.set(accepted.id, accepted.keyVersion)
     accountVaults.value = [...accountVaults.value.filter((v) => v.id !== accepted.id), accepted]
     await persistVaultMeta(accountVaults.value, activeVaultId.value)
@@ -1342,7 +1376,9 @@ export const useAuthStore = defineStore('auth', () => {
     const memberDeks: Record<string, string> = {}
     for (const member of remainingMembers) {
       if (member.userId === user.id) {
-        memberDeks[member.userId] = await wrapVaultDek(nextDekExtractable, masterEncKey)
+        memberDeks[member.userId] = await withOwnPrivateKey((pkcs8) =>
+          wrapVaultDekForSelf(nextDekExtractable, pkcs8, vaultId),
+        )
       } else {
         const { ephemeralPub, wrappedDek } = await wrapVaultDekForRecipient(
           nextDekExtractable,
@@ -1359,7 +1395,7 @@ export const useAuthStore = defineStore('auth', () => {
         memberDeks,
       }),
     )
-    const newRamDek = await unwrapVaultDek(result.wrappedDek, masterEncKey, { extractable: false })
+    const newRamDek = await toNonExtractableLocalDataKey(nextDekExtractable)
     vaultDeks.set(vaultId, newRamDek)
     vaultKeyVersions.set(vaultId, result.keyVersion)
     accountVaults.value = accountVaults.value.map((v) =>

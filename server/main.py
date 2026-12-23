@@ -1400,6 +1400,7 @@ def make_handler(
                     name=body.get('name'),
                     wrapped_dek=body.get('wrappedDek'),
                     kind=body.get('kind', 'shared'),
+                    vault_id=body.get('id'),
                 )
                 self.send_json(HTTPStatus.CREATED, {'vault': created})
                 return

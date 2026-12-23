@@ -92,6 +92,7 @@ export interface RecoveryBlobPayload {
     kind: 'personal' | 'shared'
     name: string
     keyVersion: number
+    wrappedDek: string
   }>
 }
 
@@ -226,7 +227,7 @@ export interface AuthApi {
   listVaults(accessToken: string): Promise<VaultMembership[]>
   createVault(
     accessToken: string,
-    payload: { name: string; kind?: 'personal' | 'shared'; wrappedDek: string },
+    payload: { id?: string; name: string; kind?: 'personal' | 'shared'; wrappedDek: string },
   ): Promise<VaultMembership>
   getUserPublicKey(accessToken: string, username: string): Promise<UserPublicKeyInfo>
   listVaultMembers(accessToken: string, vaultId: string): Promise<VaultMembersResponse>

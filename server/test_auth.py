@@ -611,6 +611,7 @@ class AuthApiV2Test(unittest.TestCase):
         )
         self.assertEqual(st_blob, 200)
         self.assertEqual(blob_body['encryptedRecoveryBlob'], 'recovery-blob-orig')
+        self.assertTrue(all(v['wrappedDek'] for v in blob_body['vaults']))
 
         member_key3 = b64_bytes(32)
         st_rec, rec_body, _ = self.request(
@@ -724,6 +725,14 @@ class AuthApiV2Test(unittest.TestCase):
         self.assertEqual(st_sv, 201)
         shared_id = body_sv['vault']['id']
         personal_id = alice['vaultId']
+
+        # Id scelto dal client: solo UUID, mai un archivio già esistente
+        chosen = {'id': '0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9', 'name': 'Scelto', 'wrappedDek': 'w'}
+        st_id, body_id, _ = self.request('POST', '/api/vaults', chosen, headers=alice_hdr)
+        self.assertEqual((st_id, body_id['vault']['id']), (201, chosen['id']))
+        st_dup, body_dup, _ = self.request('POST', '/api/vaults', chosen, headers=bob_hdr)
+        self.assertEqual((st_dup, body_dup['error']), (409, 'vault_exists'))
+        self.assertEqual(self.request('POST', '/api/vaults', {**chosen, 'id': '../x'}, headers=alice_hdr)[0], 400)
 
         self.assertEqual(
             self.request(

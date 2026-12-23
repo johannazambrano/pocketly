@@ -585,6 +585,18 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
           vaults: savedVaults,
         })
       }
+      if (url === '/api/vaults' && init?.method === 'POST') {
+        const created = {
+          id: body.id,
+          kind: 'shared' as const,
+          name: body.name,
+          keyVersion: 1,
+          role: 'owner' as const,
+          wrappedDek: body.wrappedDek,
+        }
+        savedVaults = [...savedVaults, created]
+        return json({ vault: created }, 201)
+      }
       if (url === '/api/vaults') {
         return json({ vaults: savedVaults })
       }
@@ -601,11 +613,21 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
         if (!savedUser) return json({ error: 'not found' }, 404)
         return json({
           encryptedRecoveryBlob: savedUser.encryptedRecoveryBlob,
-          vaults: savedVaults.map(({ id, kind, name, keyVersion }) => ({ id, kind, name, keyVersion })),
+          vaults: savedVaults.map(({ id, kind, name, keyVersion, wrappedDek }) => ({
+            id,
+            kind,
+            name,
+            keyVersion,
+            wrappedDek,
+          })),
         })
       }
       if (url === '/api/auth/recover') {
         if (!savedUser) return json({ error: 'not found' }, 404)
+        // Come il server: servono le DEK di tutti gli archivi dell'utente.
+        if (Object.keys(body.vaultDeks).sort().join() !== savedVaults.map((v) => v.id).sort().join()) {
+          return json({ error: 'invalid_request', message: 'vaultDeks must match user vault memberships' }, 400)
+        }
         savedUser.authKey = body.newAuthKey
         savedUser.kdfSalt = body.newKdfSalt
         savedUser.kdfIterations = body.newKdfIterations
@@ -887,7 +909,7 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
         if (!actorId) return json({ error: 'unauthorized' }, 401)
 
         if (url === '/api/vaults' && method === 'POST') {
-          const vid = `v-shared-${++seq}`
+          const vid = String(body.id)
           vaults.set(vid, { id: vid, kind: 'shared', name: body.name, keyVersion: 1 })
           members.set(
             vid,
@@ -1455,5 +1477,38 @@ describe('useAuthStore — account Zero-Knowledge, Envelope Encryption e session
     await reloaded.startUnlockedSession('it')
 
     expect(useFinanceStore().data.oneTimeExpenses.map((e) => e.name)).toEqual(['Spesa di prima'])
+  })
+
+
+  it('la Recovery Key riapre anche gli archivi condivisi, pure dopo un cambio password', async () => {
+    const backend = createFakeBackend()
+    vi.stubGlobal('fetch', backend.fetchMock)
+    const auth = useAuthStore()
+    const reg = await auth.registerAccount({
+      inviteCode: 'inv-1',
+      username: 'jonny',
+      masterPassword: 'Casa-Fiori-92!',
+      iterations: FAST_ITERATIONS,
+    })
+    const shared = await auth.createSharedVault('Famiglia')
+    const sealed = await encryptWithVaultDek('dati di famiglia', auth.getVaultDek(shared.id)!, shared.id)
+
+    await auth.changeAccountPassword({
+      currentPassword: 'Casa-Fiori-92!',
+      newPassword: 'Nuova-Chiave-99!',
+      iterations: FAST_ITERATIONS,
+    })
+    await auth.logoutAccount()
+    await auth.recoverAccount({
+      username: 'jonny',
+      resetToken: 'reset-tok-1',
+      recoveryKey: reg.recoveryKey,
+      newPassword: 'Terza-Chiave-77!',
+      iterations: FAST_ITERATIONS,
+    })
+
+    const dek = auth.getVaultDek(shared.id)
+    expect(dek).not.toBeNull()
+    await expect(decryptWithVaultDek(sealed, dek!, shared.id)).resolves.toBe('dati di famiglia')
   })
 })
