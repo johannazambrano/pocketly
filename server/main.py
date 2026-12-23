@@ -286,21 +286,21 @@ class PushStore:
         vid = vault_id or self.default_vault_id
         rows = self.db.connection().execute(
             """
-            SELECT device_id, p256dh, auth
+            SELECT device_id, p256dh, auth, discreet, locale
             FROM push_devices
             WHERE vault_id = ?
             ORDER BY updated_at ASC, device_id ASC
             """,
             (vid,),
         ).fetchall()
-        devices = [
-            {
-                'deviceId': row['device_id'],
-                'p256dh': row['p256dh'],
-                'auth': row['auth'],
-            }
-            for row in rows
-        ]
+        devices = []
+        for row in rows:
+            device = {'deviceId': row['device_id'], 'p256dh': row['p256dh'], 'auth': row['auth']}
+            if row['discreet'] is not None:
+                device['discreet'] = bool(row['discreet'])
+            if row['locale'] is not None:
+                device['locale'] = row['locale']
+            devices.append(device)
         return {
             'vapidPublicKey': vapid['publicKey'],
             'devices': devices,
@@ -314,6 +314,8 @@ class PushStore:
         auth: str,
         vault_id: Optional[str] = None,
         user_id: Optional[str] = None,
+        discreet: Optional[bool] = None,
+        locale: Optional[str] = None,
     ) -> None:
         self._ensure_push_ready()
         vid = vault_id or self.default_vault_id
@@ -344,16 +346,20 @@ class PushStore:
                     )
             conn.execute(
                 """
-                INSERT INTO push_devices(vault_id, device_id, user_id, endpoint, p256dh, auth, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO push_devices(
+                    vault_id, device_id, user_id, endpoint, p256dh, auth, discreet, locale, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(vault_id, device_id) DO UPDATE SET
                     user_id = excluded.user_id,
                     endpoint = excluded.endpoint,
                     p256dh = excluded.p256dh,
                     auth = excluded.auth,
+                    discreet = excluded.discreet,
+                    locale = excluded.locale,
                     updated_at = excluded.updated_at
                 """,
-                (vid, device_id, user_id, endpoint, p256dh, auth, utc_now_iso()),
+                (vid, device_id, user_id, endpoint, p256dh, auth, discreet, locale, utc_now_iso()),
             )
 
     def remove_subscription(self, device_id: str, vault_id: Optional[str] = None) -> None:
@@ -925,6 +931,13 @@ def make_handler(
             ):
                 self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid subscription'})
                 return
+            discreet = body.get('discreet')
+            locale = body.get('locale')
+            if (discreet is not None and not isinstance(discreet, bool)) or (
+                locale is not None and not (isinstance(locale, str) and re.match(r'^[a-z]{2}$', locale))
+            ):
+                self.send_json(HTTPStatus.BAD_REQUEST, {'error': 'invalid subscription'})
+                return
             push_store.upsert_subscription(
                 dev_id,
                 endpoint,
@@ -932,6 +945,8 @@ def make_handler(
                 auth,
                 vault_id=vault_id,
                 user_id=user_id,
+                discreet=discreet,
+                locale=locale,
             )
             self.send_json(HTTPStatus.OK, {'ok': True})
 

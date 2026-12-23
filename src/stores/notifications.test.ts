@@ -891,4 +891,58 @@ describe('useNotificationsStore', () => {
       vaultId: 'v-casa',
     })
   })
+
+
+  it('compone ogni notifica con le preferenze del dispositivo che la riceve', async () => {
+    const sync = useSyncStore()
+    const finance = useFinanceStore()
+    const vaultDek = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    inMemoryIdb.set('sync-config:v-casa', {
+      mode: 'account',
+      vaultId: 'v-casa',
+      keyVersion: 1,
+      vaultDek,
+      state: { version: 1, base: {} as any, lastSyncedAt: '2026-12-02T10:00:00Z' },
+    })
+    await finance.init('it', 'v-casa')
+    await sync.init('v-casa')
+    finance.saveRecurring({
+      name: 'Affitto riservato',
+      amount: 90000,
+      frequency: 'monthly',
+      startDate: new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10),
+      categoryId: finance.data.categories[0]!.id,
+      paymentMethodId: finance.data.paymentMethods[0]!.id,
+      notes: '',
+      notifications: [{ daysBefore: 1, time: '09:00' }],
+    } as any)
+
+    const payloads = new Map<string, string[]>()
+    vi.spyOn(webpushCryptoModule, 'encryptWebPushPayload').mockImplementation(async (plain, p256dh) => {
+      payloads.set(p256dh, [...(payloads.get(p256dh) ?? []), plain])
+      return 'enc'
+    })
+    vi.spyOn(apiModule, 'createVaultPushApi').mockReturnValue({
+      getConfig: vi.fn(async () => ({
+        vapidPublicKey: bytesToBase64Url(new Uint8Array(65).fill(1)),
+        devices: [
+          { deviceId: 'dev-mio', p256dh: 'mio', auth: 'a', discreet: false, locale: 'it' },
+          { deviceId: 'dev-altrui', p256dh: 'altrui', auth: 'a', discreet: true, locale: 'en' },
+        ],
+      })),
+      putSubscription: vi.fn(async () => {}),
+      deleteSubscription: vi.fn(async () => {}),
+      putSchedule: vi.fn(async () => ({ scheduled: 0 })),
+      sendTest: vi.fn(async () => ({ status: 201 })),
+    })
+
+    const store = useNotificationsStore()
+    await store.init('v-casa')
+    await store.syncPushSchedule(true)
+
+    expect(payloads.get('mio')!.join()).toContain('Affitto riservato')
+    const altrui = payloads.get('altrui')!.join()
+    expect(altrui).not.toContain('Affitto riservato')
+    expect(altrui).not.toContain('900')
+  })
 })

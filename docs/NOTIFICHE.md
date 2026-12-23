@@ -214,3 +214,7 @@ Il server non accetta argomenti da riga di comando: si configura solo così (su 
 npm run build
 ```
 Genera i bundle ottimizzati in `dist/`, comprensivi di `sw.js` e del manifesto PWA aggiornato.
+
+## Preferenze per dispositivo
+
+In un archivio condiviso chi sincronizza per ultimo compone le notifiche di tutti. Lingua e «notifiche discrete» viaggiano perciò con la sottoscrizione push (`discreet`, `locale` in `PUT push/subscription`, restituiti da `push/config`): ogni messaggio si compone con le preferenze del dispositivo che lo riceve. Cambiandole, il dispositivo aggiorna la sottoscrizione e ripianifica subito.

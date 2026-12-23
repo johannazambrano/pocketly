@@ -280,6 +280,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
         endpoint: sub.endpoint,
         p256dh,
         auth,
+        discreet: discreet.value,
+        locale: i18n.global.locale.value,
       })
       pushSubscribed.value = true
       return true
@@ -316,6 +318,10 @@ export const useNotificationsStore = defineStore('notifications', () => {
               if (localKey && bytesToBase64Url(new Uint8Array(localKey)) !== myDevice.p256dh) {
                 needSubscribe = true
               }
+              // Preferenze cambiate: gli altri dispositivi compongono i messaggi leggendole dal server.
+              if (myDevice.discreet !== discreet.value || myDevice.locale !== i18n.global.locale.value) {
+                needSubscribe = true
+              }
             }
           }
         }
@@ -341,7 +347,6 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
       const reminders = calculateUpcomingReminders(finance.data.recurringExpenses, new Date(), 60)
       const locale = i18n.global.locale.value
-      const intlTag = LOCALES.find((l) => l.code === locale)?.intl ?? locale
 
       const scheduleSummary = {
         reminders: reminders.map((r) => ({ id: r.id, fireAt: r.fireAt, amount: r.amount, name: r.expenseName })),
@@ -350,6 +355,8 @@ export const useNotificationsStore = defineStore('notifications', () => {
             deviceId: d.deviceId,
             p256dh: d.p256dh,
             auth: d.auth,
+            discreet: d.discreet ?? null,
+            locale: d.locale ?? null,
           }))
           .sort((a, b) => a.deviceId.localeCompare(b.deviceId)),
         locale,
@@ -360,24 +367,29 @@ export const useNotificationsStore = defineStore('notifications', () => {
         return
       }
 
-      const t = i18n.global.t
       const encryptedItems: EncryptedScheduledPushItem[] = []
       const targetVaultId = currentTargetVaultId()
       const targetUrl = notificationTargetUrl(targetVaultId)
       for (const r of reminders) {
-        const formattedAmount = formatCents(r.amount, intlTag)
-        const formattedDueDate = formatDate(r.dueDate, intlTag)
-        const msg = formatReminderMessage(r, t, formattedAmount, formattedDueDate, discreet.value)
-        const plaintext = JSON.stringify({
-          id: r.id,
-          ...(targetVaultId ? { vaultId: targetVaultId } : {}),
-          title: msg.title,
-          body: msg.body,
-          tag: targetVaultId ? `${targetVaultId}:${r.id}` : r.id,
-          url: targetUrl,
-        })
-
         for (const device of serverConfig.devices) {
+          // Lingua e notifiche discrete sono quelle di chi riceve, non di chi pianifica.
+          const deviceLocale = LOCALES.find((l) => l.code === device.locale)?.code ?? locale
+          const intlTag = LOCALES.find((l) => l.code === deviceLocale)?.intl ?? deviceLocale
+          const msg = formatReminderMessage(
+            r,
+            (key, values) => i18n.global.t(key, values ?? {}, { locale: deviceLocale }),
+            formatCents(r.amount, intlTag),
+            formatDate(r.dueDate, intlTag),
+            device.discreet ?? discreet.value,
+          )
+          const plaintext = JSON.stringify({
+            id: r.id,
+            ...(targetVaultId ? { vaultId: targetVaultId } : {}),
+            title: msg.title,
+            body: msg.body,
+            tag: targetVaultId ? `${targetVaultId}:${r.id}` : r.id,
+            url: targetUrl,
+          })
           try {
             const payload = await encryptWebPushPayload(plaintext, device.p256dh, device.auth)
             encryptedItems.push({

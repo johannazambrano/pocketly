@@ -309,6 +309,22 @@ class AuthApiV2Test(unittest.TestCase):
             headers={'Authorization': f'Bearer {phone_token}'},
         )
         self.assertEqual(st_sub, 200)
+        # Le preferenze del dispositivo tornano a chi compone le sue notifiche
+        phone_sub = {
+            'deviceId': 'device-phone-02',
+            'endpoint': 'https://web.push.apple.com/Q99',
+            'p256dh': keys['publicKey'],
+            'auth': webpush.b64url_encode(os.urandom(16)),
+            'discreet': True,
+            'locale': 'en',
+        }
+        sub_url = f'/api/vaults/{vault_id}/push/subscription'
+        phone_hdr = {'Authorization': f'Bearer {phone_token}'}
+        self.assertEqual(self.request('PUT', sub_url, phone_sub, headers=phone_hdr)[0], 200)
+        self.assertEqual(self.request('PUT', sub_url, {**phone_sub, 'discreet': 'si'}, headers=phone_hdr)[0], 400)
+        _, prefs, _ = self.request('GET', f'/api/vaults/{vault_id}/push/config', headers=phone_hdr)
+        stored = next(d for d in prefs['devices'] if d['deviceId'] == 'device-phone-02')
+        self.assertEqual((stored['discreet'], stored['locale']), (True, 'en'))
         st_sch, _, _ = self.request(
             'PUT',
             f'/api/vaults/{vault_id}/push/schedule',

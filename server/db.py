@@ -189,6 +189,9 @@ CREATE TABLE IF NOT EXISTS push_devices (
     endpoint TEXT NOT NULL,
     p256dh TEXT NOT NULL,
     auth TEXT NOT NULL,
+    -- Preferenze del dispositivo: servono a chi compone le notifiche per lui. NULL = non dichiarate.
+    discreet INTEGER,
+    locale TEXT,
     updated_at TEXT NOT NULL,
     PRIMARY KEY (vault_id, device_id)
 );

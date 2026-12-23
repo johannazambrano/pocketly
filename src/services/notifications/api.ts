@@ -10,6 +10,9 @@ export interface PushDevicePublicInfo {
   deviceId: string
   p256dh: string
   auth: string
+  /** Preferenze del dispositivo: le notifiche per lui si compongono così, chiunque le pianifichi. */
+  discreet?: boolean
+  locale?: string
 }
 
 export interface PushServerConfig {
@@ -22,6 +25,8 @@ export interface PushSubscriptionRegistration {
   endpoint: string
   p256dh: string
   auth: string
+  discreet?: boolean
+  locale?: string
 }
 
 export interface EncryptedScheduledPushItem {
