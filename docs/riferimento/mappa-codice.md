@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-12-23
+verified: 2026-12-29
 ---
 
 # Mappa del Codice
@@ -59,7 +59,7 @@ Questa mappa censisce l'intero repository Pocketly (`src/`, `server/`, `scripts/
 | File | Responsabilità | Test | Documentazione |
 |---|---|---|---|
 | [`src/stores/finance.ts`](../../src/stores/finance.ts) | Store centrale: gestione stato reattivo `FinanceData`, anno/mese correnti, computeds di bilancio e mutazioni CRUD; `loadError` blocca salvataggio e sincronizzazione se i dati salvati non si leggono; `init()` eseguito una volta sola e `dispose()` per fermare salvataggio automatico e listener | [`src/stores/finance.test.ts`](../../src/stores/finance.test.ts) | [frontend.md](../architettura/frontend.md) |
-| [`src/stores/sync.ts`](../../src/stores/sync.ts) | Store di sincronizzazione: credenziali server, stato polling, avvio sync e gestione errori | `services/sync/engine.test.ts` | [dati-e-sincronizzazione.md](../architettura/dati-e-sincronizzazione.md) |
+| [`src/stores/sync.ts`](../../src/stores/sync.ts) | Store di sincronizzazione: credenziali server, stato polling, avvio sync e gestione errori | [`src/stores/sync.test.ts`](../../src/stores/sync.test.ts), `services/sync/engine.test.ts` | [dati-e-sincronizzazione.md](../architettura/dati-e-sincronizzazione.md) |
 | [`src/stores/notifications.ts`](../../src/stores/notifications.ts) | Store notifiche: permessi browser, sottoscrizione Web Push, scheduler locale e sync pianificazione push; `init()` eseguito una volta sola, `cleanup()` toglie listener e controllo ogni 60 secondi; iPhone/iPad riconosciuti con `detectPlatform` | [`src/stores/notifications.test.ts`](../../src/stores/notifications.test.ts) | [NOTIFICHE.md](../NOTIFICHE.md) |
 | [`src/stores/backup.ts`](../../src/stores/backup.ts) | Store promemoria backup: salva in IndexedDB (`'backup-meta'`) un `BackupMeta` con data e impronta dei dati dell'ultimo backup, e segnala modifiche non salvate | `services/backup.test.ts` | [frontend.md](../architettura/frontend.md) |
 | [`src/stores/appearance.ts`](../../src/stores/appearance.ts) | Aspetto dell'app: piattaforma (automatica o scelta: iPhone, Android, PC) e tema (sistema, chiaro, scuro), salvati in `localStorage` (`'appearance-platform'`, `'appearance-theme'`) e applicati a `<html>` come `data-platform` e `data-theme` | — | [frontend.md](../architettura/frontend.md) |

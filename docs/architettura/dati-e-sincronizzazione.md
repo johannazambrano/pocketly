@@ -14,7 +14,7 @@ source-files:
   - src/services/xlsx/zipWriter.ts
   - src/stores/finance.ts
   - src/stores/sync.ts
-verified: 2026-11-26
+verified: 2026-12-29
 ---
 
 # Architettura Dati e Sincronizzazione
@@ -46,7 +46,7 @@ La persistenza avviene tramite il modulo [`src/services/storage.ts`](../../src/s
 - L'interfaccia `DataStore` espone `load()` e `save(data: FinanceData)`.
 - L'implementazione predefinita `deviceDataStore` salva l'intero oggetto JSON in IndexedDB sotto la chiave `'finance-data'` (costante `DATA_KEY`) tramite la libreria `idb-keyval`. Se la chiave è vuota, `load()` prova a recuperare i dati del vecchio prototipo da `localStorage` (`LEGACY_LOCALSTORAGE_KEYS`). Se i dati ci sono ma `parseBackup` non li legge, `load()` lancia l'errore e lo store non scrive niente sopra (`finance.loadError`, vedi [frontend.md](./frontend.md)); `readStoredDataRaw()` li restituisce così come sono per scaricarli.
 - Gli store per preferenze locali del dispositivo utilizzano chiavi separate su `idb-keyval`: `'sync-config'` (`stores/sync.ts`), `'notification-config'` e `'notifications-shown'` (`stores/notifications.ts`), `'backup-meta'` (`stores/backup.ts`). In questo modo la configurazione del dispositivo non si confonde con i dati finanziari condivisi.
-- Prima di ogni scrittura in IndexedDB i dati passano da `clonePlain` ([`src/utils/clone.ts`](../../src/utils/clone.ts)), che toglie i proxy reattivi di Vue.
+- Prima di ogni scrittura in IndexedDB i dati passano da `clonePlain` ([`src/utils/clone.ts`](../../src/utils/clone.ts)), che toglie i proxy reattivi di Vue. In `stores/sync.ts` la configurazione contiene una `CryptoKey`, che non passa da JSON: per questo `config` e `pendingChoice` sono `shallowRef` e non `ref`.
 
 ---
 

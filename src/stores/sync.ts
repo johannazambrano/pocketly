@@ -1,6 +1,6 @@
 import { del, get, set } from 'idb-keyval'
 import { defineStore } from 'pinia'
-import { computed, ref, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { CryptoUnavailableError, isCryptoAvailable, WrongPasswordError, type DerivedKey } from '@/services/backupCrypto'
 import { HttpAuthError, HttpBlockedError, HttpUnreachableError } from '@/services/http'
 import { createSyncApi, isSyncServerAvailable } from '@/services/sync/api'
@@ -68,11 +68,15 @@ export const useSyncStore = defineStore('sync', () => {
   /** Il server di sincronizzazione risponde? `null` finché non si sa (su Vercel non c'è). */
   const available = ref<boolean | null>(null)
   const cryptoAvailable = isCryptoAvailable()
-  const config = ref<SyncConfig | null>(null)
+  /**
+   * `shallowRef`, come `pendingChoice`: con `ref` la chiave diventerebbe un proxy di Vue, che IndexedDB rifiuta
+   * (`DataCloneError`), e lo stato della sincronizzazione non si salverebbe più.
+   */
+  const config = shallowRef<SyncConfig | null>(null)
   const status = ref<SyncStatus>('idle')
   const problem = ref<SyncProblem | null>(null)
   /** Collegamento in attesa della scelta tra i dati del server e quelli del dispositivo. */
-  const pendingChoice = ref<{ serverKey: string; result: ConnectResult & { remote: FinanceData } } | null>(null)
+  const pendingChoice = shallowRef<{ serverKey: string; result: ConnectResult & { remote: FinanceData } } | null>(null)
 
   const enabled = computed(() => !!config.value)
   const lastSyncedAt = computed(() => config.value?.state.lastSyncedAt ?? null)
