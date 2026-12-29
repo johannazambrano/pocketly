@@ -310,3 +310,18 @@ describe('dati di una versione più nuova', () => {
     expect(parseBackup({ schemaVersion: 3 }).schemaVersion).toBe(3)
   })
 })
+
+describe('ultimo backup', () => {
+  const last = { at: '2026-12-27T17:42:00.000Z', hash: 'abc', deviceId: 'd1', deviceName: 'PC ufficio' }
+  const read = (lastBackup: unknown) => parseBackup({ schemaVersion: 3, lastBackup }).lastBackup
+
+  it('lo conserva e, se manca, non lo aggiunge', () => {
+    expect(read(last)).toEqual(last)
+    expect('lastBackup' in parseBackup({ schemaVersion: 3 })).toBe(false)
+  })
+  it('scarta il record malformato, o solo il dispositivo', () => {
+    for (const bad of ['x', null, { ...last, at: 'boh' }, { ...last, hash: 5 }]) expect(read(bad)).toBeUndefined()
+    expect(read({ ...last, deviceId: 7, deviceName: ' ' })).toEqual({ at: last.at, hash: last.hash })
+    expect(read({ ...last, deviceName: 'x'.repeat(99) })?.deviceName).toHaveLength(40)
+  })
+})

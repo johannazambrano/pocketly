@@ -5,6 +5,7 @@ import { CryptoUnavailableError, isCryptoAvailable, WrongPasswordError, type Der
 import { HttpAuthError, HttpBlockedError, HttpUnreachableError } from '@/services/http'
 import { createSyncApi, isSyncServerAvailable } from '@/services/sync/api'
 import {
+  adoptServerData,
   prepareConnection,
   SyncBusyError,
   SyncConflictError,
@@ -75,6 +76,11 @@ export const useSyncStore = defineStore('sync', () => {
   const config = shallowRef<SyncConfig | null>(null)
   const status = ref<SyncStatus>('idle')
   const problem = ref<SyncProblem | null>(null)
+  /**
+   * Il primo tentativo dopo l'apertura è finito (riuscito o no), oppure non c'è niente da sincronizzare. Prima di
+   * allora i dati possono essere vecchi: il promemoria del backup aspetta.
+   */
+  const settled = ref(false)
   /** Collegamento in attesa della scelta tra i dati del server e quelli del dispositivo. */
   const pendingChoice = shallowRef<{ serverKey: string; result: ConnectResult & { remote: FinanceData } } | null>(null)
 
@@ -172,10 +178,15 @@ export const useSyncStore = defineStore('sync', () => {
     } catch {
       config.value = null
     }
-    available.value = await isSyncServerAvailable()
-    if (config.value && available.value) {
-      startTriggers()
-      await syncNow()
+    if (!config.value) settled.value = true
+    try {
+      available.value = await isSyncServerAvailable()
+      if (config.value && available.value) {
+        startTriggers()
+        await syncNow()
+      }
+    } finally {
+      settled.value = true
     }
   }
 
@@ -202,7 +213,7 @@ export const useSyncStore = defineStore('sync', () => {
       return 'choose'
     }
     if (result.kind === 'server') {
-      await finance.applySynced(result.remote)
+      await finance.applySynced(adoptServerData(result.remote, finance.data))
       await finishConnect(serverKey, result.key, useServerData(result))
     } else {
       await finishConnect(serverKey, result.key, await useDeviceData(api, result, finance.data))
@@ -243,6 +254,7 @@ export const useSyncStore = defineStore('sync', () => {
     status,
     problem,
     lastSyncedAt,
+    settled,
     pendingChoice,
     serverKey: computed(() => config.value?.serverKey ?? ''),
     init,

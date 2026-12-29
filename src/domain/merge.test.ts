@@ -286,6 +286,27 @@ describe('mergeFinanceData', () => {
   })
 })
 
+describe('ultimo backup', () => {
+  const b = (day: string, deviceName: string) => ({ at: `2026-12-${day}T10:00:00.000Z`, hash: `h${day}`, deviceName })
+  const [old, mid, recent] = [b('01', 'PC'), b('10', 'iPhone'), b('20', 'Mac')]
+  const merge = (x?: typeof old, y?: typeof old, z?: typeof old) =>
+    mergeFinanceData(...([x, y, z].map((v) => data(v ? { lastBackup: v } : {})) as [FinanceData, FinanceData, FinanceData])).lastBackup
+
+  it('cambiato da tutte e due le parti: vince per intero il più recente', () => {
+    expect(merge(old, mid, recent)).toEqual(recent)
+    expect(merge(old, recent, mid)).toEqual(recent)
+    expect(merge(undefined, mid, recent)).toEqual(recent)
+  })
+  it('se manca da una parte resta, anche se era già sincronizzato', () => {
+    expect(merge(mid, mid, undefined)).toEqual(mid)
+    expect(merge(mid, undefined, mid)).toEqual(mid)
+    expect(merge()).toBeUndefined()
+  })
+  it('un backup nuovo sostituisce una data sbagliata nel futuro', () => {
+    expect(merge(recent, mid, recent)).toEqual(mid)
+  })
+})
+
 describe('deepEqual', () => {
   it('ignora l\'ordine delle chiavi ma non quello degli elenchi', () => {
     expect(deepEqual({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 })).toBe(true)

@@ -10,7 +10,7 @@ source-files:
   - src/domain/savings.ts
   - src/domain/search.ts
   - src/domain/tags.ts
-verified: 2026-12-23
+verified: 2026-12-29
 ---
 
 # Riferimento: Logica di Dominio
@@ -182,8 +182,11 @@ Implementa l'algoritmo di merge deterministico tra `base`, `local` e `remote`.
 
 ## 6. Promemoria Backup (`backupReminder.ts`)
 
-- `isReminderDue(meta, currentHash, hasData, now)`:
-  Restituisce true se ci sono dati utente (`hasData`, calcolato con `hasUserData(data)`: spese, entrate, ricorrenti, prestiti, salvadanai o inserimenti rapidi), l'impronta attuale dei dati (`currentHash`) è diversa da quella dell'ultimo backup (`BackupMeta.lastBackupHash`), il promemoria non è rimandato (`snoozedUntil`, `SNOOZE_DAYS = 1`) e sono passati almeno `REMINDER_DAYS = 7` giorni dall'ultimo backup (o dal primo avvio del controllo, `startedAt`).
+- `isReminderDue(meta, last, currentHash, hasData, now)`:
+  Restituisce true se ci sono dati utente (`hasData`, calcolato con `hasUserData(data)`: spese, entrate, ricorrenti, prestiti, salvadanai o inserimenti rapidi), l'impronta attuale dei dati (`currentHash`) è diversa da quella dell'ultimo backup (`last.hash`), il promemoria non è rimandato (`snoozedUntil`, `SNOOZE_DAYS = 1`) e sono passati almeno `REMINDER_DAYS = 7` giorni dall'ultimo backup (o dal primo avvio del controllo, `startedAt`). `last` è `FinanceData.lastBackup`: il backup più recente di **qualsiasi** dispositivo sincronizzato. In `BackupMeta` restano solo le cose di questo dispositivo (`startedAt`, `snoozedUntil`, `deviceId`, `deviceName`).
+- `withoutLastBackup(data)`: i dati senza `lastBackup`, per impronta, file esportati e confronti (segnare un backup non è una modifica).
+- `newestBackup(a, b)`: il più recente dei due.
+- `plausibleBackup(last, now)`: `null` se la data è nel futuro di oltre un giorno (orologio sbagliato), così non zittisce il promemoria.
 
 ---
 

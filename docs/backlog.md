@@ -1,6 +1,6 @@
 ---
 source-files: []
-verified: 2026-12-23
+verified: 2026-12-29
 ---
 
 # Backlog di Pocketly
@@ -43,6 +43,7 @@ collegamento, senza ripeterne il testo.
 | PKT-28 | Interazione nativa PWA, long press e animazioni OS-adattive | da fare | media | libero |
 | PKT-30 | Categoria e metodo dei moduli nuovi dai primi del menu | fatto | — | Jonny |
 | PKT-31 | Campi importo: solo numeri | in attesa di prova da telefono | media | Jonny |
+| PKT-32 | Promemoria del backup condiviso tra i dispositivi | in attesa di prova sui dispositivi | media | Jonny |
 
 Stati possibili: `da fare`, `in corso`, `in attesa di …`, `idea da decidere`, `fatto nel ramo, da unire`, `fatto`, `annullato`.
 
@@ -508,3 +509,13 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
 - **Storia:**
   - 2026-12-23 aperta e implementata nel ramo `fix/importi-solo-numeri` (Jonny); prima prova a mano riuscita.
   - 2026-12-23 ramo unito in `develop`; resta da registrare la prova da telefono (Jonny).
+
+### PKT-32 — Promemoria del backup condiviso tra i dispositivi
+- **Stato:** in attesa di prova sui dispositivi · **Priorità:** media · **Chi:** Jonny
+- **Perché:** data e impronta dell'ultimo backup stavano solo sul dispositivo che l'aveva fatto: gli altri, anche sincronizzati, chiedevano di nuovo il backup.
+- **Come:** `FinanceData.lastBackup` viaggia con la sincronizzazione (formato dati sempre 3, server invariato); promemoria in attesa del primo giro di sincronizzazione; data, ora e dispositivo dell'ultimo backup in «Dati e backup» e nell'avviso, con nome del dispositivo modificabile.
+- **Fatto quando:** test e controlli verdi; provato a mano con due dispositivi collegati che il backup fatto su uno zittisce l'avviso sull'altro e ne mostra data e nome.
+- **Storia:**
+  - 2026-12-29 aperta e implementata nel ramo `fix/pkt-32-backup-condiviso`.
+  - 2026-12-29 prova con due finestre del browser: il backup passa da una all'altra. Trovato e corretto un difetto presente dal 5 novembre (`ce17fd9`): dopo il collegamento lo stato della sincronizzazione non si salvava più (`DataCloneError`), quindi alla riapertura si ripartiva da una base vecchia, e dopo la scelta «Quali dati vuoi tenere?» il collegamento si perdeva ricaricando. Test in `sync.test.ts`.
+  - 2026-12-29 prova con due finestre completata: l'avviso compare su entrambe e sparisce con il backup fatto sull'altra. Testo del riquadro distinto quando la sincronizzazione è attiva. Resta la prova sui dispositivi veri (telefono, tema scuro).

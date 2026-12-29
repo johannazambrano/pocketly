@@ -40,6 +40,7 @@ Tutti i dati dell'applicazione sono raggruppati nell'interfaccia [`FinanceData`]
 - `budget`: impostazioni limiti [`BudgetSettings`](../../src/types/models.ts).
 - `savingsGoals`: lista di [`SavingsGoal`](../../src/types/models.ts) per salvadanai e pianificazione obiettivi.
 - `savingsMovements`: lista di [`SavingsMovement`](../../src/types/models.ts), versamenti e prelievi dei salvadanai. L'importo accantonato è la loro somma: ogni movimento è una voce a sé, così versamenti fatti su due dispositivi prima di sincronizzare non si sovrascrivono.
+- `lastBackup` (facoltativo): quando e da quale dispositivo è stato fatto l'ultimo backup. Sta nei dati, cifrato come il resto, perché il promemoria valga per tutti i dispositivi.
 
 ### Persistenza IndexedDB
 La persistenza avviene tramite il modulo [`src/services/storage.ts`](../../src/services/storage.ts):
@@ -136,6 +137,7 @@ L'algoritmo di unione implementato in [`merge.ts`](../../src/domain/merge.ts) è
       - Se un elemento è stato cancellato da una parte ma modificato dall'altra, **vince la modifica**, preservando il dato per evitare perdite accidentali.
       - Se un elemento è stato modificato in entrambi i dispositivi, vince la versione locale.
       - Gli elementi nuovi creati indipendentemente su entrambi i dispositivi vengono uniti mantenendo l'ordine del server seguito dai nuovi locali. Se però sul server l'ordine non è cambiato dalla base e su questo dispositivo sì (es. inserimenti rapidi riordinati nelle Impostazioni), vale l'ordine locale, con in fondo i nuovi arrivati dal server (`sameOrder` in `merge.ts`).
+- **Ultimo backup (`lastBackup`, `mergeLastBackup`):** è un'unità, i campi non si mescolano. Se manca da una parte resta l'altro (un'app più vecchia lo scarta: non è una cancellazione); cambiato da una parte sola vale quella; da tutte e due, il più recente. Al primo collegamento non conta nel confronto tra i dati del server e del dispositivo (`prepareConnection`), e se i dati sono uguali resta il backup più recente (`adoptServerData`).
 
 ### Perché i Tombstone non sono necessari?
 Nei sistemi di sincronizzazione a due vie, per distinguere un elemento "cancellato" da uno "ancora da ricevere" è necessario memorizzare un record fantasma (tombstone). In Pocketly il client memorizza sempre l'ultima **base** sincronizzata. Questo rende la tripla `(base, local, remote)` sufficiente per dedurre con certezza matematica se un'assenza è frutto di una cancellazione o di una mancata creazione, rendendo superflui i tombstone sia nel client che nel server.

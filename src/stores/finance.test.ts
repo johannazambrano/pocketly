@@ -237,3 +237,15 @@ describe('categoria e metodo predefiniti di una voce nuova', () => {
     expect(finance.defaultTags()).toEqual({ categoryId: '', paymentMethodId: '' })
   })
 })
+
+describe('ultimo backup', () => {
+  it('replaceAll lo conserva se i dati importati non lo hanno', () => {
+    setActivePinia(createPinia())
+    const finance = useFinanceStore()
+    const last = { at: '2026-12-27T17:42:00.000Z', hash: 'abc' }
+    finance.data.lastBackup = last
+    const { lastBackup: _, ...imported } = JSON.parse(JSON.stringify(finance.data))
+    finance.replaceAll(imported)
+    expect(finance.data.lastBackup).toEqual(last)
+  })
+})

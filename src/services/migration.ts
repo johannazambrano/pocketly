@@ -6,6 +6,7 @@ import type {
   Id,
   Income,
   IsoDate,
+  LastBackup,
   Loan,
   OneTimeExpense,
   QuickExpense,
@@ -16,7 +17,7 @@ import type {
   Simulation,
   Tag,
 } from '@/types/models'
-import { CURRENT_SCHEMA_VERSION } from '@/types/models'
+import { CURRENT_SCHEMA_VERSION, MAX_DEVICE_NAME } from '@/types/models'
 import { defaultBudgetSettings, defaultForecastSettings } from '@/domain/defaults'
 import { normalizeNotifications } from '@/domain/notifications'
 import { FREQUENCIES, normalizeExceptions } from '@/domain/recurrence'
@@ -225,7 +226,20 @@ function normalizeBudget(raw: unknown, categories: Tag[]): BudgetSettings {
   return { limits: Object.fromEntries(entries) }
 }
 
+function normalizeLastBackup(raw: unknown): LastBackup | null {
+  if (!isObj(raw) || typeof raw.at !== 'string' || typeof raw.hash !== 'string' || !raw.hash) return null
+  if (Number.isNaN(new Date(raw.at).getTime())) return null
+  const deviceName = str(raw.deviceName).trim().slice(0, MAX_DEVICE_NAME).trim()
+  return {
+    at: raw.at,
+    hash: raw.hash,
+    ...(typeof raw.deviceId === 'string' && raw.deviceId ? { deviceId: raw.deviceId } : {}),
+    ...(deviceName ? { deviceName } : {}),
+  }
+}
+
 function normalizeV2(raw: Obj): FinanceData {
+  const lastBackup = normalizeLastBackup(raw.lastBackup)
   const today = todayIso()
   const categories = normalizeTags(raw.categories)
   const valid = <T>(items: unknown, map: (o: Obj) => T | null): T[] =>
@@ -363,6 +377,7 @@ function normalizeV2(raw: Obj): FinanceData {
         tagIds: Array.isArray(o.tagIds) ? o.tagIds.filter((x): x is string => typeof x === 'string') : [],
       }
     }),
+    ...(lastBackup ? { lastBackup } : {}),
   }
 }
 

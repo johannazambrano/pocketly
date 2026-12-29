@@ -7,6 +7,7 @@ import type {
   Id,
   Income,
   IsoDate,
+  LastBackup,
   Loan,
   NotificationRule,
   OneTimeExpense,
@@ -139,9 +140,17 @@ export const useFinanceStore = defineStore('finance', () => {
   }
 
   function replaceAll(next: FinanceData) {
-    data.value = next
+    // I file importati non dicono quando è stato fatto l'ultimo backup: quello che si sa resta.
+    const lastBackup = next.lastBackup ?? data.value.lastBackup
+    data.value = lastBackup ? { ...next, lastBackup } : next
     selectedYear.value = new Date().getFullYear()
     selectedMonth.value = new Date().getMonth()
+  }
+
+  /** Segna l'ultimo backup nei dati, così la sincronizzazione lo dice agli altri dispositivi. */
+  async function setLastBackup(last: LastBackup) {
+    data.value.lastBackup = last
+    await flush()
   }
 
   /** Dati arrivati dalla sincronizzazione: a differenza di un ripristino, la pagina resta sull'anno e sul mese scelti. */
@@ -577,6 +586,7 @@ export const useFinanceStore = defineStore('finance', () => {
     flush,
     replaceAll,
     applySynced,
+    setLastBackup,
     years,
     summary,
     forecastRows,

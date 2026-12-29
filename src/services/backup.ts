@@ -1,4 +1,5 @@
 import type { FinanceData } from '@/types/models'
+import { withoutLastBackup } from '@/domain/backupReminder'
 import { todayIso } from '@/utils/dates'
 import { decryptBackup, encryptBackup, isEncryptedBackup, WrongPasswordError } from './backupCrypto'
 import { BackupFormatError, parseBackup } from './migration'
@@ -7,9 +8,12 @@ export type ExportMode = 'download' | 'share'
 /** `cancelled`: l'utente ha chiuso il foglio di condivisione, il backup non è stato salvato. */
 export type ExportResult = 'downloaded' | 'shared' | 'cancelled'
 
-/** Contenuto del file: JSON in chiaro, oppure busta cifrata se è stata scelta una password. */
+/**
+ * Contenuto del file: JSON in chiaro, oppure busta cifrata se è stata scelta una password. `lastBackup` resta fuori:
+ * parla del backup precedente e porterebbe il nome del dispositivo in un file in chiaro.
+ */
 export async function serializeBackup(data: FinanceData, password?: string): Promise<string> {
-  const json = JSON.stringify(data, null, 2)
+  const json = JSON.stringify(withoutLastBackup(data), null, 2)
   if (!password) return json
   return JSON.stringify(await encryptBackup(json, password))
 }

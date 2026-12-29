@@ -34,7 +34,7 @@ source-files:
   - src/views/SettingsView.vue
   - src/i18n/index.ts
   - vite.config.ts
-verified: 2026-11-26
+verified: 2026-12-29
 ---
 
 # Architettura Frontend
@@ -76,7 +76,7 @@ graph TD
    - `finance`: gestisce `FinanceData`, anno/mese correnti selezionati, calcoli aggregati e mutazioni dati.
    - `sync`: stato del collegamento con il server di sincronizzazione, credenziali e polling.
    - `notifications`: sottoscrizioni Web Push locali e remote, pianificazione promemoria.
-   - `backup`: monitoraggio dell'età dell'ultimo backup esportato e promemoria periodico.
+   - `backup`: promemoria periodico in base all'ultimo backup di qualsiasi dispositivo (`FinanceData.lastBackup`), nome di questo dispositivo. All'avvio aspetta il primo tentativo di sincronizzazione (`sync.settled`) e al rientro nell'app la risposta del server, così non avvisa per un backup già fatto altrove; se il server non risponde decide con i dati che ha.
    - `ui`: messaggi toast temporanei (errori e messaggi con pulsanti 10 secondi, fermi mentre ci si sta sopra con `holdToast`/`releaseToast`, chiudibili con `dismissToast`), apertura rapida del modulo "nuova spesa" (`quickAddOpen`), azione "+" contestuale alla vista attiva (`pageAction`, `triggerPrimaryAdd`) e dialoghi di conferma (`confirm`, con `cancelLabel` facoltativo; di serie "Annulla").
 5. **Dominio (`src/domain/`):**
    Funzioni TypeScript pure senza dipendenze dalla reattività di Vue o dal DOM. Totalmente coperte da test unitari veloci.

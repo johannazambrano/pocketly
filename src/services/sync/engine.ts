@@ -6,7 +6,7 @@
  * cioè l'ultima versione sincronizzata: l'unione a tre vie (base, dati locali, dati del server) dice con
  * certezza cosa è cambiato e dove, comprese le cancellazioni.
  */
-import { hasUserData } from '@/domain/backupReminder'
+import { hasUserData, newestBackup, withoutLastBackup } from '@/domain/backupReminder'
 import { deepEqual, mergeFinanceData } from '@/domain/merge'
 import {
   decryptWithKey,
@@ -80,13 +80,22 @@ export async function prepareConnection(api: SyncApi, password: string, local: F
   if (!res.payload) return { kind: 'empty', version: res.version, key: await deriveBackupKey(password) }
   const key = await deriveBackupKey(password, res.payload.salt, res.payload.iterations)
   const remote = await decode(res.payload, key)
-  const kind = hasUserData(local) && !deepEqual(snapshot(local), remote) ? 'choose' : 'server'
+  const kind = hasUserData(local) && !deepEqual(withoutLastBackup(snapshot(local)), withoutLastBackup(remote)) ? 'choose' : 'server'
   return { kind, version: res.version, key, remote }
 }
 
 /** Usa i dati del server: quelli di questo dispositivo vengono sostituiti (lo fa chi chiama, con `remote`). */
 export function useServerData(result: { version: number; remote: FinanceData }): SyncState {
   return stateFor(result.version, result.remote)
+}
+
+/**
+ * I dati da mettere su questo dispositivo quando si usano quelli del server senza dover scegliere. Se erano gli stessi,
+ * un backup più recente fatto da qui resta valido (e arriva al server con la prossima sincronizzazione).
+ */
+export function adoptServerData(remote: FinanceData, local: FinanceData): FinanceData {
+  const last = hasUserData(local) ? newestBackup(remote.lastBackup, local.lastBackup) : remote.lastBackup
+  return snapshot(last ? { ...remote, lastBackup: last } : remote)
 }
 
 /** Carica i dati di questo dispositivo sul server, sostituendo quelli presenti. */

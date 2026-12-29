@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useBackupStore } from '@/stores/backup'
 import { useFinanceStore } from '@/stores/finance'
+import { useSyncStore } from '@/stores/sync'
 import { useUiStore } from '@/stores/ui'
 import { useFormat } from '@/i18n'
 import { canShareBackup, exportBackup, readBackupFile, type ExportMode } from '@/services/backup'
@@ -10,6 +11,7 @@ import { canShareFiles, executeExport, shareOrDownloadFile, type ExportFormat } 
 import { CryptoUnavailableError, isCryptoAvailable, MIN_PASSWORD_LENGTH } from '@/services/backupCrypto'
 import { NotExpenseTrackerError, readExcelFile, type ExcelImportResult, type ExcelImportStats, type ImportWarning } from '@/services/excelImport'
 import { parseBackup } from '@/services/migration'
+import { MAX_DEVICE_NAME } from '@/types/models'
 import { XlsxUnsupportedError } from '@/services/xlsx/zip'
 import { clonePlain } from '@/utils/clone'
 import { formatDate } from '@/utils/dates'
@@ -17,6 +19,7 @@ import BaseModal from '@/components/BaseModal.vue'
 
 const finance = useFinanceStore()
 const backup = useBackupStore()
+const sync = useSyncStore()
 const ui = useUiStore()
 const route = useRoute()
 const { t, locale } = useFormat()
@@ -57,10 +60,18 @@ const showPasswordProblem = computed(() => !!passwordProblem.value && (!!passwor
 
 const lastBackupText = computed(() => {
   const days = backup.daysSinceBackup
-  if (days === null) return ''
+  if (days === null || !backup.lastBackupAt) return ''
   const when = new Intl.RelativeTimeFormat(locale.value, { numeric: 'auto' }).format(-days, 'day')
-  return t('settings.lastBackup', { when })
+  const date = new Intl.DateTimeFormat(locale.value, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(backup.lastBackupAt))
+  return t('settings.lastBackup', { date, when })
 })
+const lastBackupDevice = computed(() => (backup.fromThisDevice ? t('settings.thisDevice') : backup.lastBackupDevice))
+
+function renameDevice(event: Event) {
+  const input = event.target as HTMLInputElement
+  void backup.setDeviceName(input.value)
+  input.value = backup.deviceName
+}
 
 async function doExport(mode: ExportMode) {
   if (busy.value || passwordProblem.value) return
@@ -216,15 +227,32 @@ async function confirmExcelImport() {
       <h3 id="backup-title" class="text-sm font-semibold text-ink-2">
         <i class="fa-solid fa-cloud-arrow-down mr-1 text-accent-icon" aria-hidden="true"></i> {{ t('settings.backupTitle') }}
       </h3>
-      <p class="text-xs text-ink-4">{{ t('settings.backupHint') }}</p>
+      <p class="text-xs text-ink-4">{{ t(sync.enabled ? 'settings.backupHintSynced' : 'settings.backupHint') }}</p>
 
       <div class="rounded-lg bg-surface-2 px-3 py-2 text-xs">
         <template v-if="backup.lastBackupAt">
           <p class="font-medium text-ink-2">{{ lastBackupText }}</p>
+          <p v-if="lastBackupDevice" class="text-ink-3 break-words">{{ t('settings.lastBackupFrom', { device: lastBackupDevice }) }}</p>
           <p v-if="backup.unsaved" class="text-caution"><i class="fa-solid fa-triangle-exclamation mr-1" aria-hidden="true"></i>{{ t('settings.unsavedChanges') }}</p>
           <p v-else class="text-accent"><i class="fa-solid fa-check mr-1" aria-hidden="true"></i>{{ t('settings.allSaved') }}</p>
         </template>
         <p v-else class="text-caution"><i class="fa-solid fa-triangle-exclamation mr-1" aria-hidden="true"></i>{{ t('settings.neverBackedUp') }}</p>
+      </div>
+
+      <div class="space-y-1">
+        <label for="device-name" class="block text-sm font-medium text-ink-2">{{ t('settings.deviceName') }}</label>
+        <input
+          id="device-name"
+          type="text"
+          autocomplete="off"
+          class="field"
+          aria-describedby="device-name-hint"
+          :maxlength="MAX_DEVICE_NAME"
+          :value="backup.deviceName"
+          :placeholder="backup.automaticDeviceName"
+          @change="renameDevice"
+        />
+        <p id="device-name-hint" class="text-xs text-ink-4">{{ t('settings.deviceNameHint') }}</p>
       </div>
 
       <div class="space-y-2">

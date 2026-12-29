@@ -11,7 +11,8 @@
  * L'unione è generica: funziona su qualsiasi elenco di voci con `id` e su qualsiasi campo, anche su quelli
  * che questa versione dell'app non conosce ancora.
  */
-import type { FinanceData, Id } from '@/types/models'
+import { newestBackup } from '@/domain/backupReminder'
+import type { FinanceData, Id, LastBackup } from '@/types/models'
 
 /** Chiave assente in un oggetto (diverso da `undefined` o `null`, che sono valori). */
 const ABSENT = Symbol('absent')
@@ -169,7 +170,20 @@ function repairReferences(data: FinanceData, ...sources: FinanceData[]): Finance
   }
 }
 
+/**
+ * L'ultimo backup è un'unità: data, impronta e dispositivo non si mescolano. Se manca da una parte non è una
+ * cancellazione ma un'app più vecchia che non lo conosce: resta l'altro. Cambiato da tutte e due, vale il più recente.
+ */
+function mergeLastBackup(base?: LastBackup, local?: LastBackup, remote?: LastBackup): LastBackup | undefined {
+  if (!local || !remote) return local ?? remote
+  if (deepEqual(base, local)) return remote
+  if (deepEqual(base, remote)) return local
+  return newestBackup(local, remote)
+}
+
 export function mergeFinanceData(base: FinanceData, local: FinanceData, remote: FinanceData): FinanceData {
   const merged = mergeValue(base, local, remote) as FinanceData
-  return repairReferences(merged, local, remote, base)
+  const { lastBackup: _, ...rest } = merged
+  const lastBackup = mergeLastBackup(base.lastBackup, local.lastBackup, remote.lastBackup)
+  return repairReferences(lastBackup ? { ...rest, lastBackup } : rest, local, remote, base)
 }

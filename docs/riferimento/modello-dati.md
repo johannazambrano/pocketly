@@ -9,7 +9,7 @@ source-files:
   - src/utils/id.ts
   - src/domain/recurrence.ts
   - src/services/storage.ts
-verified: 2026-11-15
+verified: 2026-12-29
 ---
 
 # Riferimento: Modello Dati e Tipi
@@ -238,10 +238,13 @@ export interface FinanceData {
   savingsGoals: SavingsGoal[]
   savingsMovements: SavingsMovement[]
   quickExpenses: QuickExpense[]
+  lastBackup?: LastBackup // { at, hash, deviceId?, deviceName? }
 }
 
-export const CURRENT_SCHEMA_VERSION = 2
+export const CURRENT_SCHEMA_VERSION = 3
 ```
+
+`lastBackup` è l'ultimo backup esportato o ripristino, fatto da uno qualsiasi dei dispositivi: momento (`at`, ISO 8601), impronta dei dati (`hash`) e dispositivo (nome al massimo di `MAX_DEVICE_NAME` caratteri). È facoltativo e non cambia lo `schemaVersion`: un'app più vecchia lo scarta, ma l'unione lo rimette. Non finisce nei file di backup esportati (`serializeBackup`).
 
 ---
 

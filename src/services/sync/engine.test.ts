@@ -3,7 +3,7 @@ import { decryptBackup, encryptWithKey, WrongPasswordError, type EncryptedBackup
 import { NewerFormatError, parseBackup } from '@/services/migration'
 import { CURRENT_SCHEMA_VERSION, type FinanceData, type OneTimeExpense } from '@/types/models'
 import type { PullResult, PushResult, SyncApi } from './api'
-import { prepareConnection, SyncConflictError, syncOnce, useDeviceData, useServerData, type SyncContext } from './engine'
+import { adoptServerData, prepareConnection, SyncConflictError, syncOnce, useDeviceData, useServerData, type SyncContext } from './engine'
 
 const PASSWORD = 'password-di-prova'
 
@@ -273,5 +273,48 @@ describe('aggiornamento dell\'app', () => {
     a.data = parseBackup(JSON.parse(JSON.stringify(a.data)))
     await a.sync()
     expect(a.data.incomes.map((i) => [i.id, i.amount])).toEqual([['i1', 120000]])
+  })
+})
+
+describe('ultimo backup', () => {
+  const last = { at: '2026-12-27T17:42:00.000Z', hash: 'abc', deviceId: 'a', deviceName: 'PC' }
+
+  it('arriva agli altri dispositivi', async () => {
+    const server = new FakeServer()
+    const a = new Device(server)
+    await a.connect()
+    const b = new Device(server)
+    await b.connect()
+    a.data.lastBackup = last
+    await a.sync()
+    await b.sync()
+    expect(b.data.lastBackup).toEqual(last)
+  })
+
+  it('un\'app più vecchia che lo scarta non lo fa perdere, e gli invii si fermano', async () => {
+    const server = new FakeServer()
+    const a = new Device(server, { ...emptyData(), lastBackup: last })
+    await a.connect()
+    // L'app vecchia riscrive i dati senza il campo.
+    server.payload = await encryptWithKey(JSON.stringify({ ...emptyData(), oneTimeExpenses: [coffee('vecchia')] }), a.ctx.key)
+    server.version++
+    await a.sync()
+    expect(a.data.lastBackup).toEqual(last)
+    expect(a.data.oneTimeExpenses).toHaveLength(1)
+    const version = server.version
+    await a.sync()
+    await a.sync()
+    expect(server.version).toBe(version)
+  })
+
+  it('con gli stessi dati non chiede di scegliere e tiene il backup più recente', async () => {
+    const server = new FakeServer()
+    const same = { ...emptyData(), oneTimeExpenses: [coffee('x')] }
+    await new Device(server, structuredClone(same)).connect()
+    const local = { ...same, lastBackup: last }
+    const result = await prepareConnection(server.api(), PASSWORD, local)
+    expect(result.kind).toBe('server')
+    if (result.kind === 'server') expect(adoptServerData(result.remote, local).lastBackup).toEqual(last)
+    expect(adoptServerData(emptyData(), { ...emptyData(), lastBackup: last }).lastBackup).toBeUndefined()
   })
 })

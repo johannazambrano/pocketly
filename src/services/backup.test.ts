@@ -133,3 +133,12 @@ describe('impronta dei dati', () => {
     expect(fingerprint(stableStringify({ x: [1, 3, 2] }))).not.toBe(a)
   })
 })
+
+describe('ultimo backup', () => {
+  it('non finisce nel file esportato', async () => {
+    const data = { ...sample(), lastBackup: { at: '2026-12-27T17:42:00.000Z', hash: 'abc', deviceName: 'PC ufficio' } }
+    const text = await serializeBackup(data)
+    expect(text).not.toContain('lastBackup')
+    expect(text).not.toContain('PC ufficio')
+  })
+})

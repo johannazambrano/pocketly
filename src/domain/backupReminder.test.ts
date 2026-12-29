@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest'
 import { createDefaultData } from '@/domain/defaults'
-import { addDays, daysSince, hasUserData, isReminderDue, REMINDER_DAYS, type BackupMeta } from './backupReminder'
+import type { LastBackup } from '@/types/models'
+import { addDays, daysSince, hasUserData, isReminderDue, newestBackup, plausibleBackup, REMINDER_DAYS, type BackupMeta } from './backupReminder'
 
 const NOW = new Date('2026-10-12T10:00:00.000Z')
 const ago = (days: number) => addDays(NOW, -days).toISOString()
 
 const meta = (over: Partial<BackupMeta> = {}): BackupMeta => ({
   startedAt: ago(30),
-  lastBackupAt: ago(10),
-  lastBackupHash: 'vecchio',
   snoozedUntil: null,
+  deviceId: 'qui',
   ...over,
 })
+const last = (days = 10, hash = 'vecchio'): LastBackup => ({ at: ago(days), hash, deviceId: 'altrove', deviceName: 'PC' })
 
 describe('daysSince', () => {
   it('conta i giorni interi', () => {
@@ -49,23 +50,35 @@ describe('hasUserData', () => {
 })
 
 describe('isReminderDue', () => {
-  it('scatta dopo i giorni previsti se i dati sono cambiati', () => {
-    expect(isReminderDue(meta({ lastBackupAt: ago(REMINDER_DAYS) }), 'nuovo', true, NOW)).toBe(true)
-    expect(isReminderDue(meta({ lastBackupAt: ago(REMINDER_DAYS - 1) }), 'nuovo', true, NOW)).toBe(false)
+  it('scatta dopo i giorni previsti se i dati sono cambiati, anche se il backup è di un altro dispositivo', () => {
+    expect(isReminderDue(meta(), last(REMINDER_DAYS), 'nuovo', true, NOW)).toBe(true)
+    expect(isReminderDue(meta(), last(REMINDER_DAYS - 1), 'nuovo', true, NOW)).toBe(false)
   })
   it('non scatta se non c’è nulla di nuovo da salvare', () => {
-    expect(isReminderDue(meta({ lastBackupHash: 'uguale' }), 'uguale', true, NOW)).toBe(false)
+    expect(isReminderDue(meta(), last(10, 'uguale'), 'uguale', true, NOW)).toBe(false)
   })
   it('non scatta se non ci sono dati inseriti', () => {
-    expect(isReminderDue(meta(), 'nuovo', false, NOW)).toBe(false)
+    expect(isReminderDue(meta(), last(), 'nuovo', false, NOW)).toBe(false)
   })
   it('senza backup parte dal primo avvio', () => {
-    const never = { lastBackupAt: null, lastBackupHash: null }
-    expect(isReminderDue(meta({ ...never, startedAt: ago(2) }), 'nuovo', true, NOW)).toBe(false)
-    expect(isReminderDue(meta({ ...never, startedAt: ago(8) }), 'nuovo', true, NOW)).toBe(true)
+    expect(isReminderDue(meta({ startedAt: ago(2) }), null, 'nuovo', true, NOW)).toBe(false)
+    expect(isReminderDue(meta({ startedAt: ago(8) }), null, 'nuovo', true, NOW)).toBe(true)
   })
   it('tace finché dura il "Più tardi"', () => {
-    expect(isReminderDue(meta({ snoozedUntil: addDays(NOW, 1).toISOString() }), 'nuovo', true, NOW)).toBe(false)
-    expect(isReminderDue(meta({ snoozedUntil: addDays(NOW, -1).toISOString() }), 'nuovo', true, NOW)).toBe(true)
+    expect(isReminderDue(meta({ snoozedUntil: addDays(NOW, 1).toISOString() }), last(), 'nuovo', true, NOW)).toBe(false)
+    expect(isReminderDue(meta({ snoozedUntil: addDays(NOW, -1).toISOString() }), last(), 'nuovo', true, NOW)).toBe(true)
+  })
+})
+
+describe('ultimo backup', () => {
+  it('sceglie il più recente', () => {
+    const [a, b] = [last(3), last(1)]
+    expect(newestBackup(a, b)).toBe(b)
+    expect(newestBackup(b, a)).toBe(b)
+    expect(newestBackup(undefined, a)).toBe(a)
+  })
+  it('ignora una data nel futuro di oltre un giorno (orologio sbagliato)', () => {
+    expect(plausibleBackup(last(-30), NOW)).toBeNull()
+    expect(plausibleBackup(last(-0.5), NOW)).not.toBeNull()
   })
 })

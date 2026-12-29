@@ -19,3 +19,17 @@ export function detectPlatform({ userAgent, maxTouchPoints = 0 }: PlatformHints)
   if (ua.includes('macintosh') && maxTouchPoints > 1) return 'ios'
   return 'desktop'
 }
+
+export type DeviceKind = 'iphone' | 'ipad' | 'android' | 'windows' | 'mac' | 'linux' | 'other'
+
+/** Il tipo di dispositivo, per dargli un nome automatico: il browser non rivela quello vero. */
+export function describeDevice(hints: PlatformHints): DeviceKind {
+  const ua = hints.userAgent.toLowerCase()
+  const platform = detectPlatform(hints)
+  if (platform === 'android') return 'android'
+  if (platform === 'ios') return /iphone|ipod/.test(ua) ? 'iphone' : 'ipad'
+  if (ua.includes('windows')) return 'windows'
+  if (ua.includes('macintosh')) return 'mac'
+  if (ua.includes('linux')) return 'linux'
+  return 'other'
+}

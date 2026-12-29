@@ -179,6 +179,22 @@ export interface SavingsMovement {
   amount: Cents
 }
 
+/**
+ * L'ultimo backup esportato (o ripristino) fatto da uno qualsiasi dei dispositivi. Sta nei dati, e quindi nella
+ * sincronizzazione, perché il promemoria deve sapere anche dei backup fatti altrove. Non finisce nei file esportati.
+ */
+export interface LastBackup {
+  /** Momento del backup, ISO 8601 con fuso orario. */
+  at: string
+  /** Impronta dei dati in quel momento: se è uguale a quella di adesso non c'è nulla di nuovo da salvare. */
+  hash: string
+  deviceId?: Id
+  deviceName?: string
+}
+
+/** Lunghezza massima del nome di un dispositivo. */
+export const MAX_DEVICE_NAME = 40
+
 export interface FinanceData {
   schemaVersion: typeof CURRENT_SCHEMA_VERSION
   categories: Tag[]
@@ -194,6 +210,11 @@ export interface FinanceData {
   savingsGoals: SavingsGoal[]
   savingsMovements: SavingsMovement[]
   quickExpenses: QuickExpense[]
+  /**
+   * Assente se non c'è mai stato un backup. Non cambia lo `schemaVersion`: un'app più vecchia lo scarta, ma l'unione
+   * lo rimette (vedi `mergeFinanceData`).
+   */
+  lastBackup?: LastBackup
 }
 
 /**

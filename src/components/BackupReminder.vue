@@ -18,13 +18,20 @@ const shown = computed(
     route.name !== 'settings' &&
     !(route.name === 'settings-section' && route.params.section === 'dati'),
 )
+
+const message = computed(() => {
+  if (!backup.lastBackupAt) return t('settings.reminderNever')
+  const days = backup.daysOverdue
+  const device = backup.fromThisDevice ? t('settings.thisDevice') : backup.lastBackupDevice
+  return device ? t('settings.reminderStaleFrom', { days, device }) : t('settings.reminderStale', { days })
+})
 </script>
 
 <template>
   <div v-if="shown" role="status" class="mb-4 rounded-xl border border-caution-line-strong bg-caution-soft p-3 text-sm text-caution-stronger md:mb-4">
     <p>
       <i class="fa-solid fa-triangle-exclamation mr-1"></i>
-      {{ backup.lastBackupAt ? t('settings.reminderStale', { days: backup.daysOverdue }) : t('settings.reminderNever') }}
+      {{ message }}
     </p>
     <div class="mt-2 flex gap-2">
       <RouterLink
