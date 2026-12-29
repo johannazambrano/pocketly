@@ -44,6 +44,7 @@ collegamento, senza ripeterne il testo.
 | PKT-30 | Categoria e metodo dei moduli nuovi dai primi del menu | fatto | — | Jonny |
 | PKT-31 | Campi importo: solo numeri | in attesa di prova da telefono | media | Jonny |
 | PKT-32 | Promemoria del backup condiviso tra i dispositivi | in attesa di prova sui dispositivi | media | Jonny |
+| PKT-33 | Difetti e pulizie dalla revisione di `develop` | da fare | media | libero |
 
 Stati possibili: `da fare`, `in corso`, `in attesa di …`, `idea da decidere`, `fatto nel ramo, da unire`, `fatto`, `annullato`.
 
@@ -519,3 +520,16 @@ I rami di lavoro si uniscono in **`develop`**; `main` riceve `develop` quando si
   - 2026-12-29 aperta e implementata nel ramo `fix/pkt-32-backup-condiviso`.
   - 2026-12-29 prova con due finestre del browser: il backup passa da una all'altra. Trovato e corretto un difetto presente dal 5 novembre (`ce17fd9`): dopo il collegamento lo stato della sincronizzazione non si salvava più (`DataCloneError`), quindi alla riapertura si ripartiva da una base vecchia, e dopo la scelta «Quali dati vuoi tenere?» il collegamento si perdeva ricaricando. Test in `sync.test.ts`.
   - 2026-12-29 prova con due finestre completata: l'avviso compare su entrambe e sparisce con il backup fatto sull'altra. Testo del riquadro distinto quando la sincronizzazione è attiva. Resta la prova sui dispositivi veri (telefono, tema scuro).
+
+### PKT-33 — Difetti e pulizie dalla revisione di `develop`
+- **Stato:** da fare · **Priorità:** media (il punto 1 prima della prova da telefono di `PKT-31`) · **Chi:** libero
+- **Perché:** la revisione di `develop` rispetto a `main` del 2026-12-23 ha trovato quattro difetti e alcune pulizie. Ricontrollati leggendo il codice il 2026-12-29: ci sono ancora; nessuno è stato riprodotto a mano.
+- **Difetti:**
+  1. **`vAmountOnly` può cancellare l'importo** (`src/utils/amountField.ts`): `value` parte da `''` e si aggiorna solo su `beforeinput`. Se da tastiera Android o compilazione automatica arriva un `input` senza un `beforeinput` prima, un carattere rifiutato rimette `''` al posto dell'importo e il cursore torna all'inizio. *Proposta:* partire da `el.value` se valido, aggiornare `value` anche negli `input` validi e nell'hook `updated`, chiamare `setSelectionRange` solo con `start` ed `end` non nulli.
+  2. **Filtro per tag bloccato cambiando anno** (`src/components/TagFilterPanel.vue`): con un tag scelto, in un anno senza voci con tag `v-if="tags.length > 0"` nasconde anche «Rimuovi filtro» e la lista resta vuota. *Proposta:* mostrare il pannello anche con un tag scelto, o azzerare `selectedTagId` in `useTagFilteredEntries`.
+  3. **`loadError` e chiamate in corso** (`src/stores/finance.ts`): né `load()` né `dispose()` azzerano `loadError`, quindi dopo un errore un nuovo `init()` riuscito resta su `LoadErrorScreen`. Inoltre `dispose()` durante `load()` lascia registrati salvataggio automatico e listener; stesso schema in `src/stores/notifications.ts`. *Proposta:* azzerare `loadError` e controllare un contatore di generazione dopo gli `await`.
+  4. **`safeAppPath` può lanciare** (`public/push-worker.js`): con un percorso malformato (es. `'/\t/[:'`) `new URL` interrompe `notificationclick`. *Proposta:* `try`/`catch` che torna a `/ricorrenti`.
+- **Pulizie:** colonna `| — |` di troppo nella riga di `TagFilterPanel.vue` in `mappa-codice.md`; `TagFilterState` esportato e mai usato in `useTagFilteredEntries.ts`; `vue-i18n` in `package.json` da `^11.4.13` a `^11.4.23`, come nel lockfile; guardia `typeof navigator !== 'undefined'` in `detectLocale` (`src/i18n/index.ts`), che su Node 20 fa fallire i test.
+- **Fatto quando:** i quattro difetti sono corretti con un test dove possibile, le pulizie sono fatte, i controlli sono verdi e il punto 1 è provato su un telefono Android.
+- **Storia:**
+  - 2026-12-29 aperta riportando i punti ancora validi di `docs/code-review.md` (revisione locale mai registrata in git, poi eliminata).
